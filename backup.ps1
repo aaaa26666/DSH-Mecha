@@ -7,24 +7,31 @@
 # NOT against machine loss / theft / fire. For that you need an off-machine copy.
 #
 # ASCII-only on purpose: Windows PowerShell 5.1 reads UTF-8 without BOM as ANSI
-# and breaks on non-ASCII string literals.
+# and breaks on non-ASCII string literals. The mirror path contains non-ASCII
+# characters, so it is READ FROM GIT CONFIG instead of being hardcoded here.
 
 $ErrorActionPreference = 'Continue'
 
 $proj = 'E:\Unity\Projects\DSH-Mecha'
-$bare = 'G:\DS项目汇总\_backup\DSH-Mecha.git'
 
 Push-Location $proj
 try {
+    $bare = (git remote get-url backup 2>$null)
+    if ([string]::IsNullOrWhiteSpace($bare)) {
+        Write-Host 'no "backup" remote configured.' -ForegroundColor Red
+        Write-Host 'set it up with: git init --bare <path> ; git remote add backup <path>'
+        exit 1
+    }
     if (-not (Test-Path $bare)) {
-        Write-Host "mirror not found: $bare" -ForegroundColor Red
-        Write-Host 'create it with: git init --bare <path> then: git remote add backup <path>'
+        Write-Host ("mirror path does not exist: {0}" -f $bare) -ForegroundColor Red
         exit 1
     }
 
+    Write-Host ("mirror: {0}" -f $bare) -ForegroundColor Cyan
+
     $dirty = (git status --porcelain | Measure-Object).Count
     if ($dirty -gt 0) {
-        Write-Host "working tree has $dirty uncommitted change(s); committing is your call, backing up commits only" -ForegroundColor Yellow
+        Write-Host ("working tree has {0} uncommitted change(s); only commits are backed up" -f $dirty) -ForegroundColor Yellow
     }
 
     Write-Host '=== push branches ===' -ForegroundColor Cyan
@@ -37,7 +44,7 @@ try {
     Write-Host '=== mirror state ===' -ForegroundColor Cyan
     git -C $bare log --oneline -3
     $sizeMB = [math]::Round(((Get-ChildItem $bare -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 2)
-    Write-Host ("mirror: {0}  {1} MB" -f $bare, $sizeMB)
+    Write-Host ("mirror size: {0} MB" -f $sizeMB)
 
     $head = (git rev-parse --short HEAD)
     $mirrorHead = (git -C $bare rev-parse --short main)
