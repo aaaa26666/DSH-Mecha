@@ -1,0 +1,49 @@
+# ─── Unity 生成物 ───────────────────────────────────────────────
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+/[Rr]ecordings/
+
+# Unity 崩溃 / 诊断
+sysinfo.txt
+*.stackdump
+crashlytics-build.properties
+
+# ─── IDE / 工具生成物 ───────────────────────────────────────────
+# 只忽略工程根下 Unity 自动生成的，不动 Tests/PureDotnet 里手写的 csproj
+/*.csproj
+/*.sln
+/*.slnx
+/.vs/
+/.vscode/
+/.idea/
+
+# ─── 纯 .NET 测试工程的编译产物 ─────────────────────────────────
+Tests/PureDotnet/bin/
+Tests/PureDotnet/obj/
+
+# ─── 美术源文件备份 ─────────────────────────────────────────────
+*.blend1
+*.blend2
+*~.blend
+
+# ─── 录屏（只留结论进文档，视频不进仓库，见 PROCESS §5.7）────────
+docs/captures/*.mp4
+docs/captures/*.mov
+docs/captures/*.mkv
+
+# ─── 本次会话的临时下载/脚本残留 ────────────────────────────────
+/dl-*.ps1
+/*.log
+/*.zip
+
+# ─── 操作系统 ───────────────────────────────────────────────────
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.DS_Store

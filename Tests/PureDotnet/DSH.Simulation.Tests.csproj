@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    纯 .NET 测试层（G1-6）。
+
+    目的：模拟层不引用 UnityEngine，所以能脱离 Unity 直接跑测试 —— 秒级反馈，不用开编辑器。
+
+    两个刻意的约束：
+    1) LangVersion 钉在 9.0，与 Unity 6 一致。
+       否则 dotnet 能用新语法编过、Unity 却拒绝，这道门就失去意义。
+    2) 编译的是 Assets 下同一批源文件（不是副本）。
+       改一处，两边同时生效，不存在漂移。
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>DSH.Simulation.Tests</AssemblyName>
+    <RootNamespace>DSH.Tests.EditMode</RootNamespace>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 被侧面：模拟层源码 -->
+    <Compile Include="..\..\Assets\_Project\Runtime\Simulation\**\*.cs" />
+    <!-- 测试源码：与 Unity Test Framework 共享同一批文件 -->
+    <Compile Include="..\..\Assets\_Project\Tests\EditMode\**\*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
+  </ItemGroup>
+
+</Project>

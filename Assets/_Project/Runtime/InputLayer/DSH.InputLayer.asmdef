@@ -1,0 +1,17 @@
+{
+    "name": "DSH.InputLayer",
+    "rootNamespace": "DSH.InputLayer",
+    "references": [
+        "DSH.Simulation",
+        "Unity.InputSystem"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

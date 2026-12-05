@@ -1,0 +1,16 @@
+{
+    "name": "DSH.Presentation",
+    "rootNamespace": "DSH.Presentation",
+    "references": [
+        "DSH.Simulation"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
