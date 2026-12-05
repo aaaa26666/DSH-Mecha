@@ -1,6 +1,6 @@
 # Project DSH-Mecha 流程约束
 
-**版本**：v1.8（git 仓库已初始化：main + LFS + SmartMerge；尚无首个提交）
+**版本**：v1.9（无远程仓：备份改走另一块物理盘的裸仓镜像；新增提交前钩子替代 CI 第一道关）
 **性质**：过程约束文档。不是建议、不是参考，是门禁。
 **适用**：本项目全部阶段、全部参与者（人 + dsh）。
 **执行前提**：本机未检测到 Unity Editor / Unity Hub，阶段 1 开工第一件事是装 Unity 6 LTS。
@@ -593,7 +593,10 @@ Assets/_Project/
 
 - 代码与文本进 git；模型 / 贴图 / 音频 / `.blend` 进 **LFS**。
 - 阶段门打 tag：`gate-G2`、`gate-GM`、`gate-G3`、`gate-G4`、`gate-G5`。
-- 远程私有仓作为备份，**每周至少推一次**（不必每天，但断了要能查）。
+- **备份（本机无远程仓）**：镜像到另一块物理盘的裸仓 `G:\DS项目汇总\_backup\DSH-Mecha.git`，
+  每周至少 `.\backup.ps1` 一次。工程在磁盘 2、镜像在磁盘 0，一块盘挂掉不会两个都没。
+  **诚实边界：只防盘故障与仓库损坏，不防整机丢失 / 被盗 / 火灾。** 要防那些必须有一份异地副本。
+- 提交前钩子（`core.hooksPath = .githooks`）跑 fast 层，等价于 CI 第一道关；测试红了提交不上去。
 - 不提交：`Library/`、`Temp/`、`obj/`、`Build/`、`*.blend1`、`docs/captures/*.mp4`（录屏留本地，只记结论进文档）。
 - `G6-4` 就是这条纪律的验收。
 
@@ -643,7 +646,7 @@ Assets/_Project/
 | P7 | 不允许为让测试变绿而改基线、放宽断言、跳过用例 |
 | P8 | 提交前跑全量测试，报告 pass/fail 与**逐条失败归因** |
 | P9 | 收工纪律：工程可运行 + README 三行 + 一次状态提交（§5.6） |
-| P10 | 每周至少推一次远程备份；阶段门打 tag；不把录屏与大二进制塞进 git（§5.7） |
+| P10 | 每周至少推一次备份；阶段门打 tag；不把录屏与大二进制塞进 git（§5.7）。**本机无远程仓，备份走另一块物理盘的裸仓镜像（`backup.ps1`），只防盘故障不防整机丢失** |
 
 ---
 
@@ -706,7 +709,8 @@ Assets/_Project/
 | 2026-12-05 | v1.5 | 收口 Q12/Q14：觉醒定**追赶型**（受击为大头）并新增 §5.8 防"故意送"三约束（边际递减 / 受击来源上限 60% / 队友被击坠不递减）与 `G3-10` 验收；评审定为**阶段门自评 + 清单**，新增 §5.9；§8 改为"风险盯防表"，Q1–Q30 全部收口 | lead |
 | 2026-12-05 | v1.6 | 环境落地：Unity 6000.3.30f1 装于 E 盘、URP 17.3.0 / Input System 1.20.1 / Test 1.6.0、缓存已联接出 C 盘、Personal 授权通过。新增 §1.1 环境事实；阶段 1 状态转**进行中**；分层 asmdef 与 31 项 EditMode 单测通过；`G1-1` 以 `noEngineReferences` 做**编译期**验证（探针报 CS0246）；工时行与 §2 表对齐 | lead |
 | 2026-12-05 | v1.7 | 打通 `G1-6`：.NET SDK 10.0.404 自包含部署于 `E:\dotnet\sdk10`（不占 C 盘、不装系统级）；新增 `Tests/PureDotnet` 纯 .NET 工程，编译 **Assets 下同一批源文件**、`LangVersion` 钉 9.0 与 Unity 6 对齐；fast 层 31/31 通过、墙钟约 2 秒；unity 层 31/31 通过、预热后约 14 秒（冷启动 60–180 秒）；新增 `run-tests.ps1` 双层入口（`-Layer fast|unity|all`）。阶段 1 转 `基本达标` | lead |
-| 2026-12-05 | v1.8 | git 仓库初始化（`main`）：`.gitignore` 排除 Library/Temp/obj/Logs/UserSettings 及根目录自动生成的 csproj/slnx，保留手写的 `Tests/PureDotnet/*.csproj`；`.gitattributes` 配 Unity YAML SmartMerge 与 LFS（贴图/模型/音频/视频/压缩包）；仓库内 `core.autocrlf=false` + `core.eol=lf` 防整仓 CRLF 抖动；115 个文件已暂存，**尚未提交**。阶段 1 仅剩 CI | lead |
+| 2026-12-05 | v1.8 | git 仓库初始化（`main`）：`.gitignore` 排除 Library/Temp/obj/Logs/UserSettings 及根目录自动生成的 csproj/slnx，保留手写的 `Tests/PureDotnet/*.csproj`；`.gitattributes` 配 Unity YAML SmartMerge 与 LFS（贴图/模型/音频/视频/压缩包）；仓库内 `core.autocrlf=false` + `core.eol=lf` 防整仓 CRLF 抖动。首个提交 `de34dc3`（115 文件 / 10315 行），随后 `01041b3` 记录克隆可复现验证 | lead |
+| 2026-12-05 | v1.9 | 本机**无远程仓**，`Q29` 的备份方案改为**另一块物理盘的裸仓镜像**（工程在磁盘 2、镜像在磁盘 0），新增 `backup.ps1`，并写明只防盘故障不防整机丢失；新增 `.githooks/pre-commit`（`core.hooksPath`）替代 CI 第一道关，提交前跑 fast 层；§5.7 与 `P10` 同步改写 | lead |
 
 ---
 

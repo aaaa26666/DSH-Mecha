@@ -128,12 +128,38 @@ git config merge.unityyamlmerge.name "Unity SmartMerge"
 git config merge.unityyamlmerge.driver '"E:/Unity/Editors/6000.3.30f1/Editor/Data/Tools/UnityYAMLMerge.exe" merge -p %O %A %B %A'
 ```
 
-**接远程私有仓**（`Q29` 决定用私有仓做备份，每周至少推一次）：
+**备份（无远程仓时的方案）**
+
+没有远程仓，所以备份走**另一块物理盘的裸仓镜像**：
+工程在 E 盘（磁盘 2），镜像在 G 盘（磁盘 0）——一块盘挂掉不会两个都没。
 
 ```powershell
-git remote add origin <你的私有仓地址>
+.\backup.ps1          # 推分支 + 标签 + LFS 对象，并校验本地与镜像 HEAD 一致
+```
+
+镜像位置：`G:\DS项目汇总\_backup\DSH-Mecha.git`　远程名：`backup`（`remote.pushDefault = backup`，所以裸 `git push` 也走它）
+
+> ⚠️ **诚实说明**：这只防硬盘故障和仓库损坏，**不防整机丢失/被盗/火灾**。
+> 要防那些需要一份异地副本（私有仓或外部硬盘）。目前没有。
+
+**提交前钩子（替代 CI 的第一道关）**
+
+已启用 `core.hooksPath = .githooks`，提交前自动跑 fast 层（约 2 秒）：
+
+```
+[pre-commit] fast tests ...
+[pre-commit] PASS
+```
+
+测试红了就提交不上去。绕过：`git commit --no-verify`（不建议）。
+
+**接真正的远程仓（将来有了再做）**
+
+```powershell
+git remote add origin <远程地址>
+git config remote.pushDefault origin
 git push -u origin main
-git lfs push --all origin main
+git lfs push --all origin
 ```
 
 **阶段门打 tag**：`gate-G1`、`gate-G2`、`gate-GM`……

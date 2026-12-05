@@ -1,0 +1,34 @@
+#!/bin/sh
+#
+# 提交前跑 fast 层测试（纯 .NET，约 2 秒）。
+# 作用等价于 CI 的第一道关：挡编译错误与测试回归。
+#
+# 跳过：git commit --no-verify
+# 不用 --no-verify 的话，测试红了就提交不上去 —— 这是设计。
+#
+# 注意：本文件必须保持 LF 行尾与可执行位（git update-index --chmod=+x）。
+
+DOTNET='E:/dotnet/sdk10/dotnet.exe'
+CSPROJ='Tests/PureDotnet/DSH.Simulation.Tests.csproj'
+
+if [ ! -f "$DOTNET" ]; then
+    echo "[pre-commit] dotnet not found: $DOTNET" >&2
+    echo "[pre-commit] see README.md and Git 版本控制 section" >&2
+    exit 1
+fi
+
+if [ ! -f "$CSPROJ" ]; then
+    echo "[pre-commit] test project not found: $CSPROJ" >&2
+    exit 1
+fi
+
+echo "[pre-commit] fast tests ..."
+if ! "$DOTNET" test "$CSPROJ" --nologo --verbosity quiet > /tmp/dsh_precommit.log 2>&1; then
+    echo "[pre-commit] FAILED. tail of output:" >&2
+    tail -30 /tmp/dsh_precommit.log >&2
+    echo "[pre-commit] fix the tests, or bypass with: git commit --no-verify" >&2
+    exit 1
+fi
+
+echo "[pre-commit] PASS"
+exit 0
