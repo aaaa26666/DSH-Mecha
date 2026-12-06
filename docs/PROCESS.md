@@ -609,6 +609,11 @@ Assets/_Project/
   工程在磁盘 2、镜像在磁盘 0，一块盘挂掉不会两个都没。
   异地副本由 GitHub 承担 —— 备份的"不防整机丢失"那条缺口**已补上**。
 - 提交前钩子（`core.hooksPath = .githooks`）跑 fast 层，等价于 CI 第一道关；测试红了提交不上去。
+- **来源细节不进公开仓库**（v3.0）：原作的结构 / 字段 / 参数表转述只留在项目私有笔记里；
+  仓库内只留 `docs/REFERENCES.md`（索引 + 置信度）。`.gitignore` 兜 `docs/REF-*.md`。
+- **遗留一条**：重写历史前的那份旧仓已归档为**私有** `DSH-Mecha-archived`
+  （<https://github.com/aaaa26666/DSH-Mecha-archived>，仅自己可见）。彻底删除需要 `delete_repo` 授权，
+  或者手动在 GitHub 设置里删。它不公开，所以不构成泄露，但别把它误转公开。
 - 不提交：`Library/`、`Temp/`、`obj/`、`Build/`、`*.blend1`、`docs/captures/*.mp4`（录屏留本地，只记结论进文档）。
 - `G6-4` 就是这条纪律的验收。
 
