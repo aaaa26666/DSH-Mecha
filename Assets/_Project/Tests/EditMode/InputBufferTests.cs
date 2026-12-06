@@ -73,5 +73,37 @@ namespace DSH.Tests.EditMode
 
             Assert.IsFalse(second, "同一次按下只能补发一次");
         }
+
+        // ------------------------------------ 回归：冻结必须带下界（`PROCESS.md` §10 v2.4）
+
+        [Test]
+        public void RetouchWithFloorDoesNotRevivePressMadeBeforeTheFloor()
+        {
+            var buffer = new InputBuffer(8);
+            buffer.Push(Press(100, InputButtons.Jump), 100);
+
+            // 着地硬直从 130 开始，一直冻结到 159。这条是硬直之前（空中）按的，不该被续命。
+            for (int t = 130; t < 160; t++) buffer.Retouch(t, 130);
+
+            Assert.AreEqual(100, buffer.PendingAtTick, "硬直开始前的按下保持原时间戳");
+
+            bool ok = buffer.TryConsume(160, out _, out _, out _);
+            Assert.IsFalse(ok, "被硬直续命的旧指令不能补发 —— 这就是「落地后自动再跳一下」的来源");
+            Assert.IsFalse(buffer.HasPending);
+        }
+
+        [Test]
+        public void RetouchWithFloorStillFreezesPressMadeInsideTheStun()
+        {
+            var buffer = new InputBuffer(8);
+            buffer.Push(Press(132, InputButtons.Jump), 132);
+
+            for (int t = 133; t < 160; t++) buffer.Retouch(t, 130);
+
+            bool ok = buffer.TryConsume(160, out var buttons, out _, out _);
+
+            Assert.IsTrue(ok, "S3：硬直期间按的键仍然不计时、结束即补发");
+            Assert.AreEqual(InputButtons.Jump, buttons);
+        }
     }
 }

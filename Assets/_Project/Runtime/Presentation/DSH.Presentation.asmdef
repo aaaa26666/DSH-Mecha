@@ -2,7 +2,8 @@
     "name": "DSH.Presentation",
     "rootNamespace": "DSH.Presentation",
     "references": [
-        "DSH.Simulation"
+        "DSH.Simulation",
+        "Unity.InputSystem"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

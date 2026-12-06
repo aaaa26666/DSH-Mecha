@@ -1,0 +1,400 @@
+using NUnit.Framework;
+using DSH.Simulation;
+
+namespace DSH.Tests.EditMode
+{
+    /// <summary>
+    /// 镜头手感数学（项目私有标定文档（不入库） 的本家标定锚点）。
+    ///
+    /// 这些断言的作用是**把"手感"钉成可复跑的规则**：
+    /// 谁把 Near 的 46° 改成平视、把 Far 的构型删成"继续拉近"、把滚转上限调成 30°、
+    /// 把十档震动表压成递增，fast 层两秒内就会红 —— 不用等上机才发现"镜头变飘了"。
+    /// </summary>
+    public class CameraFeelTests
+    {
+        private static SimConfig Config() => TestMovesets.Config();
+
+        // ===== 六套机位构型：本家原值必须原样躺在常量里 =====
+
+        [Test]
+        public void SixRigsMatchTheReverseEngineeredPositions()
+        {
+            // Near（近身锁定）：Normal / 俯视 / 仰视
+            AssertRig(CameraReference.NearNormal, 5.96f, 4.93f, 0f, "Near.NormalPosition");
+            AssertRig(CameraReference.NearLookDown, 7.17f, 2.17f, 1f, "Near.LookDownPosition");
+            AssertRig(CameraReference.NearLookUp, -4.38f, 3f, -1f, "Near.LookUpPosition");
+
+            // Far（远距锁定）：注意它是**更低更远**，不是"接着往回拉"
+            AssertRig(CameraReference.FarNormal, 2.69f, 6.32f, 0f, "Far.NormalPosition");
+            AssertRig(CameraReference.FarLookDown, 5.17f, 4.83f, 1f, "Far.LookDownPosition");
+            AssertRig(CameraReference.FarLookUp, 0f, 5f, 0f, "Far.LookUpPosition");
+        }
+
+        private static void AssertRig(CameraRig rig, float up, float back, float side, string source)
+        {
+            Assert.AreEqual(up, rig.Up, 1e-3f, source + " 的 Up");
+            Assert.AreEqual(back, rig.Back, 1e-3f, source + " 的 Back");
+            Assert.AreEqual(side, rig.Side, 1e-3f, source + " 的 Side");
+        }
+
+        [Test]
+        public void NearIsSteepAndFarIsFlat()
+        {
+            SimConfig cfg = Config();
+
+            float nearPitch = CameraFeel.ArmFor(0f, 0f, cfg).PitchDegrees;
+            float farPitch = CameraFeel.ArmFor(200f, 0f, cfg).PitchDegrees;
+
+            Assert.Greater(nearPitch, 40f, "近身是 46° 高机位俯视，不是平视");
+            Assert.Less(farPitch, 25f, "远距要压平（本家 Far 构型反算约 16°），否则看不到远处");
+            Assert.Greater(nearPitch, farPitch, "距离越近越陡：这是两套构型存在的意义");
+        }
+
+        [Test]
+        public void FarRigIsLowerAndFurtherBackThanNear()
+        {
+            SimConfig cfg = Config();
+
+            // 比较**原始构型**：最终解算在贴脸时会额外拉远，那层会盖住构型本身的高低远近关系
+            CameraArm near = CameraFeel.RawArm(CameraReference.NearNormal, cfg);
+            CameraArm far = CameraFeel.RawArm(CameraReference.FarNormal, cfg);
+
+            Assert.Less(far.Vertical, near.Vertical, "远距机位更低（2.69 − 0.83 < 5.96 − 0.83）");
+            Assert.Greater(far.Horizontal, near.Horizontal, "远距后退更多（6.32 > 4.93）—— 不是继续往前压");
+        }
+
+        [Test]
+        public void PitchAndArmAreBothMonotonicAcrossTheBlend()
+        {
+            SimConfig cfg = Config();
+            float previousPitch = float.MaxValue;
+            float previousArm = float.MaxValue;
+
+            for (float separation = cfg.LockCameraReferenceSeparation;
+                 separation <= cfg.CameraRigFarSeparation; separation += 0.5f)
+            {
+                CameraArm arm = CameraFeel.ArmFor(separation, 0f, cfg);
+                Assert.LessOrEqual(arm.PitchDegrees, previousPitch + 1e-4f,
+                    "仰角必须单调下降（陡俯视 → 平视），否则中间会抖一下");
+                Assert.LessOrEqual(arm.Distance, previousArm + 1e-4f,
+                    "臂长必须单调收缩：插值若在 (Up, Back) 分量上做，模长会先降后升");
+                previousPitch = arm.PitchDegrees;
+                previousArm = arm.Distance;
+            }
+        }
+
+        // ===== 构型插值 =====
+
+        [Test]
+        public void RigBlendReachesFarAtTheConfiguredSeparation()
+        {
+            SimConfig cfg = Config();
+
+            Assert.AreEqual(0f, CameraFeel.RigBlend(0f, cfg), 1e-4f, "贴脸时纯 Near");
+            Assert.AreEqual(0f, CameraFeel.RigBlend(cfg.LockCameraReferenceSeparation, cfg), 1e-4f,
+                "基准分离仍是纯 Near");
+            Assert.AreEqual(1f, CameraFeel.RigBlend(cfg.CameraRigFarSeparation, cfg), 1e-4f,
+                "到 CameraRigFarSeparation 完全切到 Far");
+            Assert.AreEqual(1f, CameraFeel.RigBlend(500f, cfg), 1e-4f, "再远也不越过 Far");
+        }
+
+        [Test]
+        public void RigBlendIsMonotonic()
+        {
+            SimConfig cfg = Config();
+            float previous = -1f;
+
+            for (float separation = 0f; separation <= 120f; separation += 2f)
+            {
+                float blend = CameraFeel.RigBlend(separation, cfg);
+                Assert.GreaterOrEqual(blend, previous - 1e-5f, "分离变大时混合比不许回退");
+                previous = blend;
+            }
+        }
+
+        // ===== 仰视 / 俯视构型 =====
+
+        [Test]
+        public void TargetBelowSwitchesToLookDownRig()
+        {
+            SimConfig cfg = Config();
+
+            // 目标比自己低 3m（正好是 Near 的 MaxLookUpHeight）→ 完全切到俯视构型
+            float lookBlend = CameraFeel.LookBlend(-cfg.CameraMaxLookUpHeightNear, 0f, cfg);
+            Assert.AreEqual(-1f, lookBlend, 1e-4f, "目标在下方给负值（俯视构型）");
+
+            CameraArm raw = CameraFeel.RawArmFor(cfg.LockCameraReferenceSeparation, -100f, cfg);
+            CameraArm expected = CameraFeel.RawArm(CameraReference.NearLookDown, cfg);
+
+            Assert.AreEqual(expected.Vertical, raw.Vertical, 1e-3f, "俯视时机位抬到本家的 7.17 − 0.83");
+            Assert.AreEqual(expected.Horizontal, raw.Horizontal, 1e-3f, "俯视时后退压到 2.17");
+            Assert.AreEqual(1f, raw.Side, 1e-3f, "俯视构型带 +1 侧移（避开机身挡视线）");
+        }
+
+        [Test]
+        public void TargetAboveSwitchesToLookUpRigButNeverUnderground()
+        {
+            SimConfig cfg = Config();
+
+            CameraArm raw = CameraFeel.RawArmFor(cfg.LockCameraReferenceSeparation, 100f, cfg);
+            CameraArm expected = CameraFeel.RawArm(CameraReference.NearLookUp, cfg);
+            Assert.AreEqual(expected.Vertical, raw.Vertical, 1e-3f,
+                "仰视构型要把机位压到本家的 −4.38");
+
+            // 但最终解算出来的相机不许真的钻到地面以下
+            CameraArm resolved = CameraFeel.ArmFor(cfg.LockCameraReferenceSeparation, 100f, cfg);
+            float cameraHeight = cfg.LockCameraAnchorHeight + resolved.Vertical;
+            Assert.GreaterOrEqual(cameraHeight, cfg.CameraMinHeightAboveGround - 1e-3f,
+                "仰视可以压低，但不能穿地");
+        }
+
+        [Test]
+        public void FarRigNeedsTenTimesMoreHeightBeforeSwitchingView()
+        {
+            SimConfig cfg = Config();
+            float nearLook = MechMath.Abs(CameraFeel.LookBlend(-3f, 0f, cfg));
+            float farLook = MechMath.Abs(CameraFeel.LookBlend(-3f, 1f, cfg));
+
+            Assert.AreEqual(1f, nearLook, 1e-3f, "近身时 3m 高差就切满视角构型");
+            Assert.Less(farLook, 0.15f, "远距时同样的 3m 高差几乎不切（本家 MaxLookUpHeight 3 → 30）");
+        }
+
+        // ===== 臂与硬规则 =====
+
+        [Test]
+        public void NearArmAngleMatchesTheReverseEngineeredPitch()
+        {
+            SimConfig cfg = Config();
+            CameraArm arm = CameraFeel.RawArm(CameraReference.NearNormal, cfg);
+
+            Assert.AreEqual(CameraReference.NearArmPitchDegrees, arm.PitchDegrees, 1e-2f,
+                "Near 构型的仰角必须等于本家 (5.96−5.13, 4.93) 反算的 46.13°");
+            Assert.AreEqual(CameraReference.NearArmLength, arm.Distance, 1e-2f,
+                "臂长必须等于 √(4.93² + 5.13²) = 7.11");
+        }
+
+        [Test]
+        public void MinimumDistanceIsNeverBroken()
+        {
+            SimConfig cfg = Config();
+            for (float separation = 0f; separation <= 120f; separation += 1f)
+            {
+                CameraArm arm = CameraFeel.ArmFor(separation, 0f, cfg);
+                Assert.GreaterOrEqual(arm.Distance, cfg.LockCameraMinDistance - 1e-3f,
+                    "§5.4：最小 2.5m 是硬规则，任何构型组合都不许破");
+                Assert.LessOrEqual(arm.Distance, cfg.LockCameraMaxDistance + 1e-3f);
+            }
+        }
+
+        // ===== 阻尼 =====
+
+        [Test]
+        public void VerticalFollowIsTighterThanHorizontal()
+        {
+            SimConfig cfg = Config();
+            float horizontal = 1f / cfg.CameraResponseHigh; // 本家 20 → 0.05s
+
+            Assert.Less(cfg.CameraFollowDampingVertical, horizontal,
+                "纵向阻尼 0.02 小于横向 0.05 = 跟得更紧：跳起来镜头不该追着往上飘");
+            Assert.AreEqual(0f, cfg.CameraLookAtDampingVertical, 0f,
+                "注视点纵向零延迟是本家原值 0.0，不许为了'平滑'加时间（加了就晃）");
+        }
+
+        [Test]
+        public void HighSpeedTierTracksTighterThanIdle()
+        {
+            SimConfig cfg = Config();
+
+            float idle = CameraFeel.PositionSmoothTime(CameraMoveTier.Idle, cfg);
+            float high = CameraFeel.PositionSmoothTime(CameraMoveTier.High, cfg);
+
+            Assert.Less(high, idle, "速度越快镜头跟得越紧（本家 MoveSpeed 3.0 → 20.0）");
+            Assert.AreEqual(1f / 20f, high, 1e-4f, "高速档 = 本家 20 → 0.05s");
+            Assert.AreEqual(1f / 3f, idle, 1e-4f, "静止档 = 本家 3 → 0.333s");
+        }
+
+        [Test]
+        public void LowSpeedTierIsMoreInertThanIdle()
+        {
+            SimConfig cfg = Config();
+            // 本家 LowSpeedOffset.MoveSpeed = 1.0，比 Idle 的 3.0 更惰性 —— 反直觉但照抄
+            Assert.Greater(CameraFeel.PositionSmoothTime(CameraMoveTier.Low, cfg),
+                CameraFeel.PositionSmoothTime(CameraMoveTier.Idle, cfg),
+                "低速小幅移动不该带动镜头：本家低速档确实比静止档更松");
+        }
+
+        [Test]
+        public void TierBoundariesAreOrdered()
+        {
+            SimConfig cfg = Config();
+            Assert.Less(cfg.CameraTierLowSpeed, cfg.CameraTierMidSpeed);
+            Assert.Less(cfg.CameraTierMidSpeed, cfg.CameraTierHighSpeed);
+
+            Assert.AreEqual(CameraMoveTier.Idle, CameraFeel.TierFor(0f, cfg));
+            Assert.AreEqual(CameraMoveTier.Low, CameraFeel.TierFor(cfg.CameraTierLowSpeed + 0.1f, cfg));
+            Assert.AreEqual(CameraMoveTier.Mid, CameraFeel.TierFor(cfg.CameraTierMidSpeed + 0.1f, cfg));
+            Assert.AreEqual(CameraMoveTier.High, CameraFeel.TierFor(cfg.CameraTierHighSpeed + 0.1f, cfg));
+        }
+
+        // ===== 注视点权重 =====
+
+        [Test]
+        public void LookAtWeightGrowsWithSeparation()
+        {
+            SimConfig cfg = Config();
+
+            float near = CameraFeel.LookAtWeightForSeparation(0f, cfg);
+            float mid = CameraFeel.LookAtWeightForSeparation(cfg.LockCameraLookAtNearSeparation, cfg);
+            float far = CameraFeel.LookAtWeightForSeparation(cfg.LockCameraLookAtFarSeparation, cfg);
+            float beyond = CameraFeel.LookAtWeightForSeparation(200f, cfg);
+
+            Assert.AreEqual(cfg.LockCameraLookAtTargetWeight, near, 1e-4f, "贴脸时用近战权重");
+            Assert.AreEqual(cfg.LockCameraLookAtTargetWeight, mid, 1e-4f, "近战分界点上仍是近战权重");
+            Assert.AreEqual(cfg.LockCameraLookAtMaxWeight, far, 1e-4f, "远战分界点交给目标");
+            Assert.AreEqual(far, beyond, 1e-4f, "再远也封顶，不许超过 1");
+            Assert.Greater(far, near, "远战必须比近战更看目标，否则目标会掉出画面");
+            Assert.LessOrEqual(cfg.LockCameraLookAtMaxWeight, 1f);
+
+            float between = CameraFeel.LookAtWeightForSeparation(
+                (cfg.LockCameraLookAtNearSeparation + cfg.LockCameraLookAtFarSeparation) * 0.5f, cfg);
+            Assert.Greater(between, near, "两分界之间必须是渐变的");
+            Assert.Less(between, far);
+        }
+
+        // ===== 滚转 =====
+
+        [Test]
+        public void RollCapIsTenNearAndFiveFar()
+        {
+            SimConfig cfg = Config();
+
+            Assert.AreEqual(10f, cfg.CameraRollMaxDegreesNear, 1e-4f, "本家 Near.ZRotate.MaxAngle = 10");
+            Assert.AreEqual(5f, cfg.CameraRollMaxDegreesFar, 1e-4f, "本家 Far.ZRotate.MaxAngle = 5");
+            Assert.AreEqual(10f, CameraFeel.RollMaxFor(0f, cfg), 1e-4f);
+            Assert.AreEqual(5f, CameraFeel.RollMaxFor(1f, cfg), 1e-4f);
+        }
+
+        [Test]
+        public void RollNeverExceedsTheCapOfItsRig()
+        {
+            SimConfig cfg = Config();
+            foreach (float blend in new[] { 0f, 0.5f, 1f })
+            {
+                float cap = CameraFeel.RollMaxFor(blend, cfg);
+                foreach (float speed in new[] { -100f, -24f, 0f, 24f, 100f })
+                {
+                    float roll = CameraFeel.RollDegreesFor(speed, blend, cfg);
+                    Assert.LessOrEqual(MechMath.Abs(roll), cap + 1e-4f,
+                        "滚转不许超过当前构型的上限");
+                }
+            }
+            Assert.AreEqual(0f, CameraFeel.RollDegreesFor(0f, 0f, cfg), 1e-4f, "不横移就不滚");
+        }
+
+        [Test]
+        public void RollHoldsDuringTheDelayThenRevertsInDuration()
+        {
+            SimConfig cfg = Config();
+            const float start = 9.8f;
+
+            float held = CameraFeel.RollRevertStep(start, 1f / 60f, cfg.CameraRollRevertDelay * 0.5f, cfg);
+            Assert.AreEqual(start, held, 1e-4f, "延迟期内保持姿态：这一段就是冲刺后的镜头惯性");
+
+            float mid = CameraFeel.RollRevertStep(start, 1f / 60f, cfg.CameraRollRevertDelay + 1f, cfg);
+            Assert.Less(mid, start);
+            Assert.Greater(mid, 0f);
+
+            float done = CameraFeel.RollRevertStep(start, 1f / 60f,
+                cfg.CameraRollRevertDelay + cfg.CameraRollRevertDuration, cfg);
+            Assert.AreEqual(0f, done, 1e-4f, "2 秒后必须完全回正");
+        }
+
+        [Test]
+        public void RollFollowIsRateLimited()
+        {
+            SimConfig cfg = Config();
+            float step = CameraFeel.RollFollowStep(0f, 10f, 1f / 60f, cfg);
+            Assert.Greater(step, 0f);
+            Assert.Less(step, 10f, "一帧走不到目标：跟随是限速逼近，不是瞬切");
+        }
+
+        // ===== Rise / Fall =====
+
+        [Test]
+        public void FallingLiftsHarderAtFarRange()
+        {
+            SimConfig cfg = Config();
+
+            float nearRise = CameraFeel.VerticalOffsetFor(14f, 0f, cfg);
+            float nearFall = CameraFeel.VerticalOffsetFor(-14f, 0f, cfg);
+            float farFall = CameraFeel.VerticalOffsetFor(-14f, 1f, cfg);
+
+            Assert.AreEqual(nearRise, nearFall, 1e-4f,
+                "Near 的 Rise 与 Fall 都是 10：同向同量，下落不往下压");
+            Assert.AreEqual(nearFall * 1.5f, farFall, 1e-3f,
+                "Far 的 Fall 是 15、Rise 是 10 —— 远距下落多抬一半");
+            Assert.AreEqual(0f, CameraFeel.VerticalOffsetFor(0f, 0f, cfg), 1e-4f, "站着不抬");
+        }
+
+        // ===== 震动：十档 =====
+
+        [Test]
+        public void ShakeTableHasTenNonMonotonicSteps()
+        {
+            SimConfig cfg = Config();
+            Assert.AreEqual(10, cfg.CameraShakeSize.Length, "本家是 _L1.._L10 十档，不是六档");
+
+            CameraShakeSpec l1 = CameraFeel.ShakeSpec(1, cfg);
+            CameraShakeSpec l3 = CameraFeel.ShakeSpec(3, cfg);
+            CameraShakeSpec l7 = CameraFeel.ShakeSpec(7, cfg);
+            CameraShakeSpec l8 = CameraFeel.ShakeSpec(8, cfg);
+            CameraShakeSpec l10 = CameraFeel.ShakeSpec(10, cfg);
+
+            Assert.AreEqual(0.05f, l1.Size, 1e-4f, "L1 = 0.05 / 0.132s");
+            Assert.AreEqual(0.132f, l1.Duration, 1e-3f);
+            Assert.AreEqual(0.4f, l3.Size, 1e-4f, "L3 = 0.4 / 0.3s");
+            Assert.AreEqual(1f, l7.Size, 1e-4f, "L7 是位移最大的一档（1.0）");
+            Assert.AreEqual(0.066f, l8.Duration, 1e-3f, "L8 是最短的一档（0.066s）");
+            Assert.AreEqual(0.033f, l10.Duration, 1e-3f, "L10 更短（0.033s，约 2 帧）");
+
+            Assert.Greater(l7.Size, l3.Size, "十档不是单调的：L7 比 L3 强得多");
+            Assert.Less(l8.Size, l1.Size, "L8 比 L1 还轻：这套表是按事件分档的，不是强度旋钮");
+
+            Assert.IsTrue(CameraFeel.ShakeSpec(0, cfg).IsEmpty, "0 档 = 不震");
+            Assert.IsTrue(CameraFeel.ShakeSpec(-5, cfg).IsEmpty, "负档也当不震处理");
+        }
+
+        [Test]
+        public void ShakeLevelIsClampedToTheTable()
+        {
+            SimConfig cfg = Config();
+            CameraShakeSpec over = CameraFeel.ShakeSpec(99, cfg);
+            CameraShakeSpec last = CameraFeel.ShakeSpec(cfg.CameraShakeDuration.Length, cfg);
+
+            Assert.AreEqual(last.Size, over.Size, 1e-4f, "超出档位钳到最后一档，不许越界");
+            Assert.AreEqual(last.Duration, over.Duration, 1e-4f);
+        }
+
+        [Test]
+        public void ShakeFalloffDecaysToZero()
+        {
+            Assert.AreEqual(1f, CameraFeel.ShakeFalloff(0f, 0.3f), 1e-4f, "触发瞬间是满强度");
+            Assert.Greater(CameraFeel.ShakeFalloff(0.1f, 0.3f), CameraFeel.ShakeFalloff(0.2f, 0.3f),
+                "单调衰减");
+            Assert.AreEqual(0f, CameraFeel.ShakeFalloff(0.3f, 0.3f), 1e-4f, "到点归零");
+            Assert.AreEqual(0f, CameraFeel.ShakeFalloff(1f, 0.3f), 1e-4f, "超时也是零");
+            Assert.AreEqual(0f, CameraFeel.ShakeFalloff(0.1f, 0f), 1e-4f, "零时长不产生震动");
+        }
+
+        // ===== 旋转上限（本家 RotateSpeed）=====
+
+        [Test]
+        public void RotateSpeedIsOneTurnInAThirdOfASecond()
+        {
+            SimConfig cfg = Config();
+            Assert.AreEqual(1080f, cfg.CameraRotateDegreesPerSecond, 1e-3f);
+            Assert.AreEqual(1f / 3f, 360f / cfg.CameraRotateDegreesPerSecond, 1e-3f,
+                "本家转满一圈只要 0.33 秒 —— 这条钉住'镜头很快'这个观感");
+        }
+    }
+}

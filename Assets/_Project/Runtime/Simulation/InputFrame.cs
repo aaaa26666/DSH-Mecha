@@ -12,6 +12,13 @@ namespace DSH.Simulation
         Guard = 1 << 3,
         LockSwitch = 1 << 4,
         Awaken = 1 << 5,
+
+        /// <summary>
+        /// 跳跃（阶段 2 补入）。S3 操作规格表里原本没有单列跳跃键，而 Jump 是状态机的必要输入，
+        /// 因此在这里补一枚并按占位绑定接线；最终键位以 S3 为准（G2-12 要对着 S3 验收）。
+        /// 缺口记入 docs/PROCESS.md §8（Q31）。
+        /// </summary>
+        Jump = 1 << 6,
     }
 
     /// <summary>
@@ -109,6 +116,35 @@ namespace DSH.Simulation
             _pendingAtTick = -1;
         }
 
+        /// <summary>
+        /// 把未消费指令的时间戳推到 nowTick —— 即"这一刻不计时"。
+        ///
+        /// 用途（`S3`）：**受控硬直期输入不计时**。着地硬直有 26F / 28F / 42F，比缓冲窗口 8F 长，
+        /// 不冻结的话硬直里按的键会在硬直结束前就过期，手感上等于"按了没用"。
+        /// 冻结只在硬直期发生；硬直一结束就恢复正常计时，所以不会出现"三秒前按的键还算数"。
+        ///
+        /// 无下界的版本会把**硬直开始之前**按下的指令一起续命，调用方请用带 `notBeforeTick` 的重载。
+        /// </summary>
+        public void Retouch(int nowTick) => Retouch(nowTick, int.MinValue);
+
+        /// <summary>
+        /// 带下界的冻结：**只冻结 `notBeforeTick` 之后按下的指令**，更早的那条保持原时间戳、照常过期。
+        ///
+        /// 为什么必须有下界（`PROCESS.md` §10 v2.4）：着地硬直期每帧都在 Retouch。若把硬直**开始之前**按的键
+        /// 一起刷新时间戳，那条指令就绕过了 8F 窗口活到硬直结束 —— 现象是
+        /// **空中连点两下跳跃，落地硬直一结束又自己跳一下**（第二次按下发生在空中，
+        /// 本来早就该过期，却被着地硬直一路续命到能行动的那一帧）。
+        /// 下界取"进入 Land 的那一帧"，语义回到 `S3` 的原意：**硬直期间按的键不计时**，
+        /// 而不是"硬直开始前按的键复活"。
+        /// </summary>
+        public void Retouch(int nowTick, int notBeforeTick)
+        {
+            if (_pendingAtTick >= 0 && _pendingAtTick >= notBeforeTick) _pendingAtTick = nowTick;
+        }
+
         public bool HasPending => _pendingAtTick >= 0;
+
+        /// <summary>未消费指令的入缓冲时间戳（-1 = 无）。冻结时要靠它判断"这条指令是不是本次硬直里按的"。</summary>
+        public int PendingAtTick => _pendingAtTick;
     }
 }

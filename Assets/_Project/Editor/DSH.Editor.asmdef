@@ -2,7 +2,9 @@
     "name": "DSH.Editor",
     "rootNamespace": "DSH.Editor",
     "references": [
-        "DSH.Simulation"
+        "DSH.Simulation",
+        "DSH.Presentation",
+        "DSH.InputLayer"
     ],
     "includePlatforms": [
         "Editor"
