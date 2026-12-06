@@ -146,7 +146,8 @@ docs/REFERENCES.md    数值与手感锚点索引（公开来源 + 自录实测�
 
 ## 版本控制
 
-**已初始化**（`main` 分支、git-lfs 3.7.1、SmartMerge 驱动已配）。基线提交 `de34dc3` 及后续若干状态提交已就位。
+**已初始化并已建公开仓**：`main` 分支、git-lfs 3.7.1、SmartMerge 驱动已配。
+远程 `origin` = **<https://github.com/aaaa26666/DSH-Mecha>**（public，2026-12-06 建）。
 
 已就位的规则：
 
@@ -156,6 +157,7 @@ docs/REFERENCES.md    数值与手感锚点索引（公开来源 + 自录实测�
 - `.gitattributes`：Unity YAML（`.unity` `.prefab` `.asset` `.anim` `.mat` `.controller`）
   走 `unityyamlmerge`，避免场景被整份覆盖；贴图/模型/音频/视频/压缩包走 **LFS**。
 - `core.autocrlf=false` + `core.eol=lf`（仓库内局部设置），避免 Windows 上整仓 CRLF 反复变动。
+- **仓库是公开的**：第三方素材入库前必须先核许可（`C13`）；不提交密钥、账号、`.env`。
 
 **SmartMerge 驱动**（已配；换机器或重装 Unity 后要重配一次）：
 
@@ -164,19 +166,24 @@ git config merge.unityyamlmerge.name "Unity SmartMerge"
 git config merge.unityyamlmerge.driver '"E:/Unity/Editors/6000.3.30f1/Editor/Data/Tools/UnityYAMLMerge.exe" merge -p %O %A %B %A'
 ```
 
-**备份（无远程仓时的方案）**
+**推送**
 
-没有远程仓，所以备份走**另一块物理盘的裸仓镜像**：
+```powershell
+git push              # 推 origin（GitHub 公开仓）。remote.pushDefault = origin
+```
+
+**本地镜像（防盘故障的第二份）**
+
 工程在 E 盘（磁盘 2），镜像在 G 盘（磁盘 0）——一块盘挂掉不会两个都没。
 
 ```powershell
-.\backup.ps1          # 推分支 + 标签 + LFS 对象，并校验本地与镜像 HEAD 一致
+.\backup.ps1          # 推分支 + 标签 + LFS 对象到 backup，并校验本地与镜像 HEAD 一致
 ```
 
-镜像位置：`G:\DS项目汇总\_backup\DSH-Mecha.git`　远程名：`backup`（`remote.pushDefault = backup`，所以裸 `git push` 也走它）
+镜像位置：`G:\DS项目汇总\_backup\DSH-Mecha.git`　远程名：`backup`（脚本里**显式** `git push backup --all`，所以不受 `pushDefault` 影响）
 
-> ⚠️ **诚实说明**：这只防硬盘故障和仓库损坏，**不防整机丢失/被盗/火灾**。
-> 要防那些需要一份异地副本（私有仓或外部硬盘）。目前没有。
+> 备份缺口的变化：以前"只防盘故障、不防整机丢失"。现在 GitHub 上有公开副本，
+> 整机丢失也能从远端恢复 —— 代价是**代码与文档对所有人可见**。
 
 **提交前钩子（替代 CI 的第一道关）**
 
@@ -188,15 +195,6 @@ git config merge.unityyamlmerge.driver '"E:/Unity/Editors/6000.3.30f1/Editor/Dat
 ```
 
 测试红了就提交不上去。绕过：`git commit --no-verify`（不建议）。
-
-**接真正的远程仓（将来有了再做）**
-
-```powershell
-git remote add origin <远程地址>
-git config remote.pushDefault origin
-git push -u origin main
-git lfs push --all origin
-```
 
 **阶段门打 tag**：`gate-G1`、`gate-G2`、`gate-GM`……
 
