@@ -27,15 +27,20 @@
 | 单次 Step 消耗 | BD × 1.2 | 中高 | `SimConfig.StepCostRatio` |
 | 按住 BD 至过热 | ≈4.3 s（258F） | 高 | `SimConfig.BoostHoldDrainPerSecond` |
 | 长按跳跃至过热 | ≈2.5 s（150F） | 高 | `SimConfig.JumpHoldDrainPerSecond` |
-| 着地硬直 | 26F / 28F / 过热 42F | 高（实测） | `SimConfig.LandingStunFrames` |
+| 着地硬直 | **二次函数**：残量 ≥ 半槽 → **20F**；以下 `round(20 + 22·t²)`；过热/0 → 42F。逐档 20/20/21/24/26/28/34/38/42 | 高（逐档实测吻合） | `SimConfig.LandingStunFrames` |
+| 起跳 / 续跳成本 | 起跳 **4**、空中续跳 **4.8** | 高 | `SimConfig.JumpCost` / `AirJumpCost` |
+| BD 巡航速率 | 按 Cost 分档：`(100 − 起手成本) ÷ (4.3×60 − 12F)`，起手后 12F 不收费 | 高（总时长 258F 对齐） | `SimConfig.BoostSustainPerSecond` / `BoostDashMinFrames` |
 | BD 后 12F 不能 Step | 12F | 中（单一来源） | `SimConfig.BoostDashNoStepFrames` |
 | BD 速度曲线 | 段内前 55/60 帧恒定上限，最后 5 帧回落到 base = 上限 × 4/6 | 形状高、绝对值未定 | `BoostDashSegmentFrames` / `BoostDashSpeedDropFrames` / `BoostDashBaseSpeedRatio` |
 | BD 转向率 | 60°/帧 | 高 | `SimConfig.BoostTurnDegreesPerFrame` |
-| BD 三段 | 起手 10F / 巡航循环 30–50F / 收尾 **24F** | 高（收尾段已落地为 `FighterState.DashEnd`） | `SimConfig.BoostDashEndFrames` |
+| BD 三段 | 标定 **@30fps**：起手 10f / 循环 30 或 50f / 收尾 24f；本项目 **@60Hz**：**20F / 60F / 48F** | 高（帧率换算是硬的） | `BoostDashStartFrames` / `BoostDashSegmentFrames` / `BoostDashEndFrames` |
+| BD 垂直行为 | **BD 期间高度不变**（垂直零积分）；地面起手离地 0.35m；松手进收尾段后才下坠 | 硬规则（需求定，不是锚点） | `FighterSim.Integrate` / `SimConfig.BoostDashHoverHeight` |
+| BD→跳 惯性 | 保留横向冲量，1.1 秒内衰减到 0（20 m/s²） | 硬规则（需求定，不是锚点） | `FighterSim.DampAirInertia` / `SimConfig.AirInertiaDeceleration` |
 | 后向 BD 惩罚 | 速度 ×0.90；消耗 ×(8/7)ᴺ 连续幂 | 中 | `BackBoostSpeedScale` / `BackBoostPenaltyStep` |
 | 双击方向窗口 | 10F | 高（自录录像连按间隔峰值 9–10F） | `SimConfig.DoubleTapWindowFrames` |
 | 输入缓冲窗口 | 8F | 高（对准 10F 的操作间隔） | `SimConfig.InputBufferFrames` |
 | 镜头构型 | 近身 46.13° 陡俯视 → 远距 16.4° 平视；俯视/仰视对称两套 | 值高、语义部分推定 | `CameraReference` / `CameraFeel` |
+| 横移滚转 | **1.2°（近）/ 0.6°（远）**；BD 的加速感改用 **FOV 冲击 2.5°** | 高（同源项目实测：主玩法不滚、Step 滚 0.63°、演出 ±3.5°） | `SimConfig.CameraRollMaxDegrees*` / `CameraFovKick*` |
 | 震屏 | 十档，**刻意非单调**（最重不在最大档） | 值高 | `CameraReference.ShakeSize` 等 |
 
 **未解项（不要拿来当锚点）**：速度绝对单位、`次转向率` 的用途、部分镜头配置字段的语义。

@@ -48,12 +48,14 @@ Assets/_Project/
 
 ## 常用命令
 
-**跑测试（推荐日常用 fast 层）**
+**跑测试与门禁（推荐日常用 fast 层）**
 
 ```powershell
-.\run-tests.ps1            # 纯 .NET，约 2 秒
-.\run-tests.ps1 -Layer unity   # Unity Test Framework，约 1–3 分钟
-.\run-tests.ps1 -Layer all     # 两层都跑
+.\run-tests.ps1                     # 纯 .NET 测试 + C1/C2/C3 静态门禁，约 2 秒
+.\run-tests.ps1 -UpdateMeasure      # 纯 .NET 重算并覆盖 docs/MEASURE.md（免开 Unity）
+.\run-tests.ps1 -CheckSession       # 收工一键体检（fast 测试 + 门禁 + git/备份状态）
+.\run-tests.ps1 -Layer unity        # Unity Test Framework（自动预检 Temp/UnityLockfile）
+.\run-tests.ps1 -Layer all          # 两层都跑
 ```
 
 两层编译的是 `Assets` 下**同一批源文件**，不是副本。语言版本钉 C# 9 与 Unity 6 对齐，
@@ -82,9 +84,13 @@ Select-String -Path "E:\Unity\compile.log" -Pattern "error CS"
 
 | 菜单 | 作用 |
 | --- | --- |
+| `DSH/训练/保存本局回放` | Play 中保存从第 0 帧开始的训练输入与遮挡记录（.dshr） |
+| `DSH/训练/复算回放并导出统计` | 在同配置训练场读取文件，校验终帧哈希后导出各机体命中、伤害和格挡 CSV |
 | `DSH/帧数据/生成 CSV 模板` | 写出带表头与 3 行示例的 `moves.csv`，并自校验 |
 | `DSH/帧数据/校验 CSV...` | 校验指定 CSV，失败时逐条报行号与列名 |
 | `DSH/场景/生成阶段 2 灰盒测试场` | 一键生成 `Assets/Scenes/Stage2_Blockout.unity`：地面 120×120、3 个高度层、遮挡柱、方块机体（1 玩家 + **2 靶子**）、**锁定相机 + 锁定指示框**、训练 HUD、起步 `moves.csv` |
+| `DSH/训练/重写 docs/MEASURE.md` | 重算标准对局的逐帧实测表并覆盖 `docs/MEASURE.md`（场景定义在 `MeasureReport`，改了手感数值就跑一次） |
+| `DSH/训练/预览 docs/MEASURE.md` | 同一份内容只打到 Console，不落盘 |
 
 CSV 规则见 `docs/PROCESS.md` §5.1：越界即失败并报行号，**不静默修正**。
 
@@ -93,7 +99,8 @@ CSV 规则见 `docs/PROCESS.md` §5.1：越界即失败并报行号，**不静�
 2. 按 `Tab` 能否在两个靶子之间切换，锁定框是否跟得住（`G2-8` 的人工部分）。
 3. `sim_driver` 上的 `movesCsv` 是否已指向 `Assets/_Project/Data/framedata/a/moves.csv`。
 4. **镜头手感**：相机是否在机体**后上方俯视**（能看到脚下的地面）、机身是否落在画面中下部，而不是平视看背；
-   两机拉开 30m 后画面是否**变平**（Near → Far 构型）。完整十二条见 项目私有标定文档（不入库） §11；
+   两机拉开 30m 后画面是否**变平**（Near → Far 构型）。另外专看一条：**侧移 BD → 松手 → 落地**，
+   镜头滚转应当"顺势摆正"，不是"卡一下、然后突然开始转"。完整十二条见 项目私有标定文档（不入库） §11；
    滚转角的正负与俯视/仰视的侧移方向**只能看图定**。
 
 **操作（占位绑定，最终以 `S3` 为准；`Q31` 待定跳跃键）**
@@ -108,6 +115,7 @@ CSV 规则见 `docs/PROCESS.md` §5.1：越界即失败并报行号，**不静�
 | 锁定切换 | ○ / B | `Tab` |
 | 觉醒 | L3+R3 | `Shift+Ctrl` |
 | 移动 | 左摇杆 / 十字键 | `WASD` |
+| 首台靶机行为 | — | `F2` 循环切换静止、射击、防御、格斗、回避。另一台靶机可用于切锁 |
 | **干净运行开关** | — | `F1`（隐藏全部数值 HUD；手感验收必须在干净运行下判断，§5.5） |
 
 ---
@@ -117,15 +125,15 @@ CSV 规则见 `docs/PROCESS.md` §5.1：越界即失败并报行号，**不静�
 | 阶段 | 状态 |
 | --- | --- |
 | 0 玩法定义 | 未开始（文档模板待写） |
-| 1 架构骨架 | 基本达标：分层、`G1-1` 编译期验证、`G1-6` 双层测试、git 仓库（main + LFS + SmartMerge）均已完成；待 CI |
-| 2 垂直切片 | **进行中**：模拟层核心已落地（状态机 15 态 / 帧数据驱动 / 气槽经济 / 输入缓冲补发 / 回放缓冲 / 确定性哈希）+ **锁定与锁定相机**（`S7` 结构 / `G2-8` 断言部分）+ **镜头手感按本家六套机位重做**（Near/Far × 正常/仰视/俯视、分轴阻尼、分档滚转、十档震屏，见 项目私有标定文档（不入库））+ **各向 BD 与取消表**（9 方向组 / 位移方向与朝向解耦 / `dash_end` 24F 收尾段 / 后向双惩罚 / 12 条取消规则单一数据源，见 项目私有标定文档（不入库））+ 表现层接线 + 灰盒场景生成器（1 玩家 + 2 靶子）；测试 **182 项全绿**（fast 95 ms；Unity 层待解锁复测） |
+| 1 架构骨架 | 达标：分层、`G1-1` 编译期验证、`G1-6` 双层测试、git 仓库（main + LFS + SmartMerge）、GitHub Actions CI 与静态门禁扫描均已落地 |
+| 2 垂直切片 | 进行中。训练场已接入各向 BD、双目标锁定、机体互斥、扫掠命中、靶机、CSV→SO 导入和回放。两层全量测试全绿（最新数字见 `.\run-tests.ps1` 与 `docs/GATE-EVIDENCE.md`）。`docs/MEASURE.md` 已改为生成物（漂移守卫钉住）。剩：实体手柄、6 段录屏、`S6`/`S7` 最终数值。 |
 | M 美术产线 | 未开始 |
 
 **下一步三行**（`P9` / §5.6 收工纪律）
 
-1. **当前在做什么**：BD 已改成**各向 BD**（位移方向跟摇杆、机体朝向跟锁定，两者不再合并）+ **`dash_end` 24F 收尾段** + **14 条取消规则集中成一张表**（BD→射击 35%、BD→格斗 50%、Step→BD 立刻）。**下一步是上机验 BD 手感**（项目私有标定文档 §7 五条），确认后再开判定框系统（`G2-4`/`G2-5`）。
-2. **卡在哪**：观感结论**全部待上机**（BD 取消窗口的三个百分比、收尾段 24F 的滑行感、后向惩罚轻重、镜头十二条）。其余老账：`S7` 权重数值 `[待填]`、`Q32` 遮挡严格度、`Q33` 锁定期是否背对目标。
-3. **下一步第一件事**：跑 `DSH/场景/生成阶段 2 灰盒测试场` → **按 `F1` 关 HUD** → 先用手柄把三件事各做十遍：**侧移 BD**（推左/右喷，看是不是往侧边飞而不是朝目标冲）、**BD 起手接射击**（喷一下立刻按射击，看在哪个时间点开始接得上）、**BD 松手后的滑行**（看 24F 收尾段是"顺"还是"飘"）。
+1. **当前进度**　程序侧已经推到能推的尽头：连续三次回避射击、命中后 BD / Step 两条取消路线各三次、四档渲染帧率、回放两次逐位一致、CSV→SO 非法行报行号，全部有自动断言且**在 Unity 里真跑过**。实测数据见 [docs/MEASURE.md](docs/MEASURE.md)（生成物，改数值后跑 `DSH/训练/重写 docs/MEASURE.md`）。
+2. **待验项目**　只剩人上机：`G2-2`/`G2-3`/`G2-6` 的干净运行判断、`G2-8` 的锁定切换观感、`G2-12` 实体手柄、`G2-14` 首个可玩里程碑、`G2-15` 六段录屏、`S6`/`S7` 最终数值。清单与命名见 [docs/captures/README.md](docs/captures/README.md)。
+3. **训练场入口**　打开 `Assets/Scenes/Stage2_Blockout.unity` 后进入 Play。`F2` 选择射击靶，`F1` 隐藏数值（主观判断必须在这个状态下做），练习回避和两条取消路线。结束前可在 `DSH/训练` 保存本局回放。录屏至少 20 秒并保留改前、改后的对应实测。
 
 更细的改动清单与刻意未做项见 [docs/WORKLOG.md](docs/WORKLOG.md)。
 
@@ -134,12 +142,16 @@ CSV 规则见 `docs/PROCESS.md` §5.1：越界即失败并报行号，**不静�
 ## 目录补充
 
 ```
+AGENTS.md             AI 协作者入口规范（分层铁律 / 常用命令 / 提交与收工清单）
+.github/workflows/    GitHub Actions CI（push/PR 自动跑 fast 测试 + C1/C2/C3 门禁）
 Tests/PureDotnet/     DSH.Simulation.Tests.csproj   纯 .NET 测试工程（编译 Assets 下同一批源文件）
-run-tests.ps1         两层测试统一入口
+run-tests.ps1         双层测试 / 静态门禁 / 纯 .NET 重写 MEASURE / 收工体检统一入口
 docs/PROCESS.md       过程约束（门禁条文，编号即引用）
 docs/GATE-EVIDENCE.md 门槛证据（只贴实测输出）
-docs/WORKLOG.md       工作记录（每批改动的清单 / 回归 / 刻意未做项）
+docs/WORKLOG.md       工作记录（仅留最近批次；早期记录归档于 docs/worklogs/）
 docs/REFERENCES.md    数值与手感锚点索引（公开来源 + 自录实测统计；逐条标置信度，私有细节不入库）
+docs/MEASURE.md       标准对局的逐帧实测表（**生成物**：MeasureReport + 菜单/CLI 重写 + 漂移守卫）
+docs/captures/        录屏留档：命名/清单/回看纪律。视频不入库（.gitignore 排除），只把结论写回文档
 ```
 
 ---
