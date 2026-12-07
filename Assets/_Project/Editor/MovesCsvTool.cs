@@ -18,9 +18,9 @@ namespace DSH.Editor
             "damage,hitstop,stun,down,knockback,ammo,cooldown,boost_cost,boost_burst,lock_turn,notes";
 
         public const string TemplateRows =
-            "br,光束步枪,ranged,8,1,11,22,bd;step,8,8,12.0,1.0,1.3,90,1,0,0,4.0,-1,0,0,0,0,\"标准 BR，可蓄力\"\n" +
+            "br,光束步枪,ranged,8,1,11,11,bd;step,8,8,12.0,1.0,1.3,90,1,0,0,4.0,-1,0,0,0,0,\"标准 BR，可蓄力\"\n" +
             "bs,光束军刀,melee,6,10,11,18,bd;step,6,15,2.2,1.15,2.35,180,3,22,0,9.0,-1,0,24,0,1,\"格斗起手，锁朝向\"\n" +
-            "cs,蓄力射击,ranged,24,2,20,47,bd,24,25,14.0,1.4,1.4,220,4,18,0,7.0,1,90,0,0,0,\"蓄力弹\"\n";
+            "cs,蓄力射击,ranged,24,2,20,26,bd,24,25,14.0,1.4,1.4,220,4,18,0,7.0,1,90,0,0,0,\"蓄力弹\"\n";
 
         [MenuItem("DSH/帧数据/生成 CSV 模板", priority = 1)]
         public static void GenerateTemplate()

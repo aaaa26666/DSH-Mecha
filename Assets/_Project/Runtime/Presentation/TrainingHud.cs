@@ -31,6 +31,8 @@ namespace DSH.Presentation
         private void Update()
         {
             Keyboard kb = Keyboard.current;
+            if (kb != null && kb.f2Key.wasPressedThisFrame && driver != null && driver.Dummy != null)
+                driver.CycleDummyMode();
             if (kb != null && kb.f1Key.wasPressedThisFrame)
             {
                 showNumbers = !showNumbers;
@@ -61,6 +63,9 @@ namespace DSH.Presentation
                                  + (p.Boost.Overheated ? "  OVERHEAT" : ""));
             y = Line(ref y, lh, "pos (" + p.Position.X.ToString("0.00") + ", " + p.Position.Y.ToString("0.00")
                                  + ", h " + p.Height.ToString("0.00") + ")");
+            y = Line(ref y, lh, "hits " + p.HitsLanded + "   damage " + p.DamageDealt + "   blocks " + p.Blocks);
+            y = Line(ref y, lh, "dodge streak " + p.ConsecutiveDodges + "   hit > BD " + p.HitToBoostCancels
+                                 + "   hit > Step " + p.HitToStepCancels);
             y = Line(ref y, lh, "buffer " + (p.HasBufferedInput ? "PENDING" : "-")
                                  + "   invuln " + (p.Invulnerable ? "Y" : "N"));
 
@@ -85,9 +90,9 @@ namespace DSH.Presentation
                 y = Line(ref y, lh, "move -");
             }
 
-            y = Line(ref y, lh, "-- dummy ------------------------------");
-            y = Line(ref y, lh, "state " + FighterStates.ToDisplayName(d.State)
-                                 + "  boost " + d.Boost.Current.ToString("0.0"));
+            y = Line(ref y, lh, "-- dummy (F2): " + driver.CurrentDummyMode + " --");
+            y = Line(ref y, lh, "state " + (d == null ? "-" : FighterStates.ToDisplayName(d.State)
+                                 + "  boost " + d.Boost.Current.ToString("0.0")));
 
             y = Line(ref y, lh, "-- lock (G2-8) -------------------------");
             TargetLock lockState = driver.PlayerLock;
@@ -106,12 +111,12 @@ namespace DSH.Presentation
                     ? "?"
                     : FighterStates.ToDisplayName(locked.State) + (locked.Alive ? "" : " DEAD");
                 y = Line(ref y, lh, "target #" + lockState.TargetIndex + "  " + who);
-                y = Line(ref y, lh, "switches " + lockState.SwitchCount
-                                     + "  lost " + lockState.LossCount
-                                     + "  occluded " + lockState.OccludedStreak + "F");
+                y = Line(ref y, lh, "switch(manual) " + lockState.SwitchCount
+                                     + "   auto(death only) " + lockState.LossCount
+                                     + "   occluded " + lockState.OccludedStreak + "F(info)");
             }
 
-            if (_camera == null) _camera = FindObjectOfType<LockOnCamera>();
+            if (_camera == null) _camera = FindFirstObjectByType<LockOnCamera>();
             if (_camera != null)
             {
                 y = Line(ref y, lh, "-- camera feel (PRIV-ANCHOR) -----------");

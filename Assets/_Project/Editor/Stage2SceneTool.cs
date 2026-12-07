@@ -40,6 +40,67 @@ namespace DSH.Editor
             "br,光束步枪,ranged,8,3,12,11,bd;step,8,10,18.0,0.6,1.4,60,4,14,0,4.0,-1,0,0,0,0,\"即时弹\"\n" +
             "bs,光束军刀,melee,10,4,18,14,bd;step;jump,10,13,2.5,0.8,1.2,90,6,20,0,9.0,-1,0,0,0,1,\"格斗起手\"\n";
 
+        [MenuItem("DSH/训练/导出本局命中统计")]
+        private static void ExportMetrics()
+        {
+            var driver = UnityEngine.Object.FindFirstObjectByType<SimulationDriver>();
+            if (!Application.isPlaying || driver == null || !driver.Ready) return;
+            var result = driver.ReplayFromStart() ?? driver.World;
+            if (result.StateHash() != driver.StateHash())
+            {
+                Debug.LogError("训练回放与实战状态不一致，已取消导出。");
+                return;
+            }
+            string path = EditorUtility.SaveFilePanel("导出训练统计", "", "training-results.csv", "csv");
+            if (!string.IsNullOrEmpty(path)) File.WriteAllText(path, DSH.Simulation.TrainingReplay.MetricsCsv(result));
+        }
+
+        [MenuItem("DSH/训练/保存本局回放")]
+        private static void SaveReplay()
+        {
+            var driver = UnityEngine.Object.FindFirstObjectByType<SimulationDriver>();
+            if (!Application.isPlaying || driver == null || driver.Replay == null) return;
+            string path = EditorUtility.SaveFilePanel("保存训练回放", "", "training", "dshr");
+            if (string.IsNullOrEmpty(path)) return;
+            string pending = path + "." + System.Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var writer = new BinaryWriter(File.Open(pending, FileMode.CreateNew)))
+                    driver.Replay.Write(writer, driver.World);
+                if (File.Exists(path)) File.Replace(pending, path, null);
+                else File.Move(pending, path);
+            }
+            finally
+            {
+                if (File.Exists(pending)) File.Delete(pending);
+            }
+        }
+
+        [MenuItem("DSH/训练/复算回放并导出统计")]
+        private static void LoadReplay()
+        {
+            var driver = UnityEngine.Object.FindFirstObjectByType<SimulationDriver>();
+            if (driver == null) return;
+            string path = EditorUtility.OpenFilePanel("读取训练回放", "", "dshr");
+            if (string.IsNullOrEmpty(path)) return;
+            try
+            {
+                using var reader = new BinaryReader(File.OpenRead(path));
+                SimWorld replayed = driver.ReadTrainingReplay(reader);
+                string output = EditorUtility.SaveFilePanel("导出回放统计", Path.GetDirectoryName(path),
+                    Path.GetFileNameWithoutExtension(path) + "-results", "csv");
+                if (!string.IsNullOrEmpty(output)) File.WriteAllText(output, TrainingReplay.MetricsCsv(replayed));
+            }
+            catch (IOException ex)
+            {
+                Debug.LogError("[DSH] 回放文件处理失败：" + ex.Message);
+            }
+            catch (InvalidDataException ex)
+            {
+                Debug.LogError("[DSH] 回放校验失败：" + ex.Message);
+            }
+        }
+
         private static readonly Color PlayerColor = new Color(0.35f, 0.62f, 1f);
         private static readonly Color DummyColor = new Color(1f, 0.45f, 0.35f);
         private static readonly Color DummyColor2 = new Color(0.95f, 0.62f, 0.25f);
@@ -50,7 +111,7 @@ namespace DSH.Editor
             if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
 
             Directory.CreateDirectory(CsvDir);
-            File.WriteAllText(CsvPath, StarterCsv, new UTF8Encoding(false));
+            if (!File.Exists(CsvPath)) File.WriteAllText(CsvPath, StarterCsv, new UTF8Encoding(false));
             AssetDatabase.ImportAsset(CsvPath);
             TextAsset csv = AssetDatabase.LoadAssetAtPath<TextAsset>(CsvPath);
             if (csv == null)
@@ -58,6 +119,9 @@ namespace DSH.Editor
                 Debug.LogError("[DSH] 帧数据写入后加载失败：" + CsvPath);
                 return;
             }
+
+            FrameDataAsset importedMoves = FrameDataPostprocessor.Import(CsvPath);
+            if (importedMoves == null) return;
 
             UnityEngine.SceneManagement.Scene scene =
                 EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -79,6 +143,7 @@ namespace DSH.Editor
             SimulationDriver driver = driverGo.AddComponent<SimulationDriver>();
 
             var so = new SerializedObject(driver);
+            so.FindProperty("importedMoves").objectReferenceValue = importedMoves;
             so.FindProperty("movesCsv").objectReferenceValue = csv;
             so.FindProperty("playerInputSource").objectReferenceValue = sampler;
             so.FindProperty("dummyCount").intValue = DummyCount;

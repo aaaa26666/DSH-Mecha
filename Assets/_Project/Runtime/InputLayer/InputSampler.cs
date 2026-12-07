@@ -53,7 +53,7 @@ namespace DSH.InputLayer
                     else if (pad.dpad.up.isPressed) moveY = 1;
                 }
             }
-            else if (kb != null)
+            if (kb != null)
             {
                 // 键鼠兜底：WASD 移动 + J 射 / K 格斗 / Space 跳 / L Boost / U 防 / Shift+Ctrl 觉醒
                 if (kb.jKey.isPressed) held |= InputButtons.Shoot;
@@ -62,12 +62,15 @@ namespace DSH.InputLayer
                 if (kb.lKey.isPressed) held |= InputButtons.Boost;
                 if (kb.uKey.isPressed) held |= InputButtons.Guard;
                 if (kb.tabKey.isPressed) held |= InputButtons.LockSwitch;
-                awakenCombo = kb.leftShiftKey.isPressed && kb.leftCtrlKey.isPressed;
+                awakenCombo |= kb.leftShiftKey.isPressed && kb.leftCtrlKey.isPressed;
 
-                if (kb.aKey.isPressed) moveX = -1;
-                else if (kb.dKey.isPressed) moveX = 1;
-                if (kb.sKey.isPressed) moveY = -1;
-                else if (kb.wKey.isPressed) moveY = 1;
+                if (moveX == 0 && moveY == 0)
+                {
+                    if (kb.aKey.isPressed) moveX = -1;
+                    else if (kb.dKey.isPressed) moveX = 1;
+                    if (kb.sKey.isPressed) moveY = -1;
+                    else if (kb.wKey.isPressed) moveY = 1;
+                }
             }
 
             return _edges.Build(tick, held, awakenCombo, moveX, moveY);

@@ -24,11 +24,27 @@ namespace DSH.Presentation
         [SerializeField, Tooltip("帧数据 CSV（§5.1）。不挂则机体没有招式，会报错。")]
         private TextAsset movesCsv;
 
+        [SerializeField] private FrameDataAsset importedMoves;
+
         [SerializeField, Tooltip("机体 Cost（毫点刻度）：1500 / 2000 / 2500 / 3000")]
         private int characterMilliCost = 2000;
 
         [SerializeField, Min(0), Tooltip("靶子数量（阶段 2 用 2 台验证 G2-8 的锁定切换）")]
         private int dummyCount = 1;
+
+        [SerializeField, Tooltip("首个靶机的训练动作，可在 Play 中切换。")]
+        private DummyMode dummyMode;
+
+        [SerializeField, Tooltip("从训练场第 0 帧记录所有机体输入。")]
+        private bool recordReplay = true;
+        public DummyMode CurrentDummyMode => dummyMode;
+
+        public void CycleDummyMode()
+        {
+            dummyMode = dummyMode == DummyMode.Evasion ? DummyMode.Stationary : dummyMode + 1;
+        }
+
+        public TrainingReplay Replay { get; private set; }
 
         [Header("输入")]
         [SerializeField, Tooltip("实现 IInputSource 的组件（通常就是同物体上的 InputSampler）")]
@@ -89,17 +105,9 @@ namespace DSH.Presentation
         {
             _clock = new FrameClock { MaxTicksPerSync = maxTicksPerSync < 1 ? 1 : maxTicksPerSync };
 
-            var cfg = new SimConfig();
-            MoveSet set = BuildMoveset();
-
-            _world = new SimWorld(cfg);
-            _player = _world.AddFighter(set, characterMilliCost, Vec2.Zero, 0f);
-
-            // 靶子沿 +X 排开：12m / 20m / 28m（灰盒里都在正前，够测切换）
-            for (int i = 0; i < Mathf.Max(0, dummyCount); i++)
-                _world.AddFighter(set, characterMilliCost, new Vec2(12f + 8f * i, 0f), Mathf.PI);
-
-            if (enableLockOn) _world.EnableLockOn();
+            _world = CreateTrainingWorld();
+            _player = _world.Fighters[0];
+            if (recordReplay) Replay = new TrainingReplay(_world.Fighters.Count);
 
             _occlusion = BuildOcclusionProbe();
             _frameInputs = new InputFrame[_world.Fighters.Count];
@@ -111,6 +119,37 @@ namespace DSH.Presentation
                 Debug.LogWarning("[DSH] 没有找到 IInputSource：玩家不会动。挂一个 InputSampler 到同一物体上。");
                 _source = new NullInputSource();
             }
+        }
+
+        public SimWorld ReplayFromStart()
+        {
+            if (Replay == null) return null;
+            SimWorld world = CreateTrainingWorld();
+            Replay.Play(world);
+            return world;
+        }
+
+        public SimWorld ReadTrainingReplay(System.IO.BinaryReader reader)
+        {
+            SimWorld world = CreateTrainingWorld();
+            TrainingReplay.PlayFile(reader, world);
+            return world;
+        }
+
+        private SimWorld CreateTrainingWorld()
+        {
+            var cfg = new SimConfig();
+            MoveSet set = BuildMoveset();
+
+            var world = new SimWorld(cfg);
+            world.AddFighter(set, characterMilliCost, Vec2.Zero, 0f, 0);
+
+            // 靶子沿 +X 排开：12m / 20m / 28m（灰盒里都在正前，够测切换）
+            for (int i = 0; i < Mathf.Max(0, dummyCount); i++)
+                world.AddFighter(set, characterMilliCost, new Vec2(12f + 8f * i, 0f), Mathf.PI, 1);
+
+            if (enableLockOn) world.EnableLockOn();
+            return world;
         }
 
         /// <summary>
@@ -139,6 +178,7 @@ namespace DSH.Presentation
 
         private MoveSet BuildMoveset()
         {
+            if (importedMoves != null) return importedMoves.CreateMoveSet();
             if (movesCsv == null)
             {
                 Debug.LogError("[DSH] 未挂帧数据 CSV。用 `DSH/帧数据/生成 CSV 模板` 造一份，拖进这个字段。");
@@ -169,7 +209,15 @@ namespace DSH.Presentation
 
             if (_frameInputs.Length > 0) _frameInputs[0] = _source.Sample(_world.Tick);
 
-            _world.Step(_frameInputs, BuildLockContext());
+            if (Dummy != null)
+            {
+                _frameInputs[1] = TrainingDummy.Sample(dummyMode, _world.Tick, Dummy, _player);
+                // AI 没有摇杆：瞄准要显式收朝向，否则靶机背对玩家也照常开枪（侧移一步就全空）
+                Dummy.AimAtLock();
+            }
+            var context = BuildLockContext();
+            if (Replay != null) Replay.RecordStep(_world, _frameInputs, context);
+            else _world.Step(_frameInputs, context);
             _clock.Advance();
         }
 

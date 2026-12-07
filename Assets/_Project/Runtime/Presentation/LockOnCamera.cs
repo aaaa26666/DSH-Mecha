@@ -59,18 +59,29 @@ namespace DSH.Presentation
         [SerializeField, Tooltip("无目标时的注视点抬高量")]
         private float lookAtHeight = 1.2f;
 
-        private Vector3 _velocity;          // 无锁定跟随用
-        private Vector3 _followVelocityH;   // 锁定：水平阻尼
-        private float _followVelocityV;     // 锁定：垂直阻尼
-        private Vector3 _lookVelocityH;     // 注视点：水平阻尼
+        private Vector3 _velocity;          // 无锁定跟随用（SmoothDamp）
+        private float _lookReachVelocity;
+        private float _lookReach;
+        private Vector3 _appliedShake;
         private float _lookVelocityV;       // 注视点：垂直阻尼
 
         private Vector3 _lookAt;            // 平滑后的注视点
         private bool _lookAtInitialized;
 
+        // 随驾驶员平移：焦点（胸口）的每帧位移直接加到相机上，不参与平滑
+        private Vector3 _prevFocus;
+        private bool _focusInitialized;
+
         private float _roll;
+        private float _rollAtDashEnd;   // 冲刺结束那一刻的姿态，回正按它算（幂等，不逐帧累积）
         private bool _wasDashing;
         private float _dashEndedAt = -1000f;
+
+        private Camera _camera;
+        private float _baseFov;
+        private float _fovKick;
+
+        private float _riseOffset;      // Rise/Fall 垂直偏移的平滑值（落地时不会一帧归零）
 
         /// <summary>当前是否正锁着某个目标（HUD/调试用）。</summary>
         public bool HasLockTarget { get; private set; }
@@ -97,17 +108,61 @@ namespace DSH.Presentation
         private void Awake()
         {
             if (shake == null) shake = GetComponent<CameraShake>();
+            _camera = GetComponent<Camera>();
+            if (_camera != null) _baseFov = _camera.fieldOfView;
         }
 
         private void LateUpdate()
         {
             float dt = Time.deltaTime;
+            transform.position -= _appliedShake;
+            _appliedShake = Vector3.zero;
 
             // 先衰减震动，再摆相机 —— 顺序固定，不受脚本执行顺序影响
             if (shake != null) shake.Advance(dt);
 
-            if (driver != null && driver.Ready) LateUpdateLocked(dt);
+            if (driver != null && driver.Ready)
+            {
+                // FOV 冲击与是否锁着目标无关：只要是 BD / Step 就该有加速感
+                UpdateFov(dt, driver.World.Config, driver.Player);
+                LateUpdateLocked(dt);
+            }
             else FollowFallback(dt);
+        }
+
+        /// <summary>
+        /// **BD / Step 的 FOV 冲击**：冲刺的"加速感"用视角变化表达，不用滚转。
+        ///
+        /// 这个做法来自同源项目（`AuroraCircuit/web/mobility-fx.js`）：
+        /// 那边主玩法跟随镜头完全不滚，BD 只做 `fov += 1.4 + 1.5·exp(−(t−2)/5)`，
+        /// 起手瞬间最大、随后衰减到一个较小的持续值，松手后快回落。
+        ///
+        /// **上升与回落用不同的时间常数**：升快（0.045s）才有"点火"的冲击力，
+        /// 降慢（0.15s）才不会被看成"画面猛地一缩"。同源项目用单一时间常数是因为它的
+        /// FOV 幅度小；我们照抄单一时常数，上机得到的就是"又突然回正"。
+        /// </summary>
+        private void UpdateFov(float dt, SimConfig cfg, FighterSim player)
+        {
+            if (_camera == null) return;
+
+            float target = 0f;
+            if (player.State == FighterState.BoostDash)
+            {
+                // 起手冲击衰减：第 2 帧最强，之后按 5 帧的时间常数衰减到 1/4 左右
+                float ignition = Mathf.Exp(-Mathf.Max(0f, player.StateFrame - 2f) / 5f);
+                target = cfg.CameraFovKickBoost * (0.25f + 0.75f * ignition);
+            }
+            else if (player.State == FighterState.Step)
+            {
+                target = cfg.CameraFovKickStep;
+            }
+
+            float tau = target > _fovKick ? cfg.CameraFovKickTime : cfg.CameraFovKickFallTime;
+            float k = 1f - Mathf.Exp(-Mathf.Max(0f, dt) / Mathf.Max(0.001f, tau));
+            _fovKick += (target - _fovKick) * k;
+            if (_fovKick < 0.001f && target <= 0f) _fovKick = 0f;
+
+            _camera.fieldOfView = _baseFov + _fovKick;
         }
 
         private void LateUpdateLocked(float dt)
@@ -127,28 +182,56 @@ namespace DSH.Presentation
 
             if (target == null)
             {
+                _focusInitialized = false; // 切回锁定分支时重新取基准，避免累积一个巨大的 travel
                 FollowFallback(dt);
                 return;
             }
 
             Vec3 targetFoot = new Vec3(target.Position.X, target.Position.Y, target.Height);
 
+            // ⓪ **随驾驶员平移**（移植自同源项目 AuroraCircuit）：
+            //    把"驾驶员胸口这一帧的位移"按 `CameraFocusTravelScale` 加到相机上。
+            //    被平滑的只剩"吊臂相对驾驶员的变化"。
+            //
+            //    为什么不取 1.0：AuroraCircuit 那边机体速度是几 m/s，100% 硬跟没问题；
+            //    本项目 BD 22 m/s，完全硬跟会让画面失去任何滞后缓冲，速度感直接炸开
+            //    （上机反馈的"镜头惯性太快、飞出去"）。取 0.85 保留轻微惯性，
+            //    剩下 15% 由极坐标在后续帧补齐 —— 仍然远好于旧行为的"落后 6 米"。
+            Vector3 focusNow = SimulationDriver.ToUnity(playerFoot) + Vector3.up * cfg.ChestHeight;
+            if (_focusInitialized)
+            {
+                Vector3 travel = (focusNow - _prevFocus) * Mathf.Clamp01(cfg.CameraFocusTravelScale);
+
+                // **只跟水平分量**：垂直方向交给 boom 的高度插值 + Rise/Fall 偏移。
+                // 落地瞬间 Height 从悬浮高度 0.35m 掉到 0，如果让 travel 直接搬这一下，
+                // 相机会在 1 帧内下移 0.35m（掉帧时更多），这是"落地砸镜头"的第一半。
+                travel.y = 0f;
+
+                float maxTravel = Mathf.Max(0f, cfg.CameraFocusTravelMaxPerFrame) * (dt * 60f);
+                if (maxTravel > 0f && travel.magnitude > maxTravel) travel = travel.normalized * maxTravel;
+                transform.position += travel;
+            }
+            _prevFocus = focusNow;
+            _focusInitialized = true;
+
             // 构型混合比（近身 ↔ 远距）—— 垂直偏移与滚转上限都跟着它走
             float rigBlend = CameraFeel.RigBlend(Vec3.PlanarDistance(playerFoot, targetFoot), cfg);
             CurrentRigBlend = rigBlend;
 
-            // ① Rise/Fall：上升或下落时按垂直速度额外抬机位（本家 ZOffset；Far 的 Fall 是 Rise 的 1.5 倍）
-            float verticalOffset = CameraFeel.VerticalOffsetFor(player.VerticalSpeed, rigBlend, cfg);
+            // ① Rise/Fall：上升或下落时按垂直速度额外抬机位（本家 ZOffset；Far 的 Fall 是 Rise 的 1.5 倍）。
+            //    **必须过一道时间平滑**：落地瞬间 VerticalSpeed 被清零，原始值会一帧归零（0.5~1.2m），
+            //    配合 0.02s 的垂直阻尼就是"相机往下砸一米" —— 这是"落地突然回正"的第二半。
+            float rawOffset = CameraFeel.VerticalOffsetFor(player.VerticalSpeed, rigBlend, cfg);
+            _riseOffset = CameraFeel.DampTowards(_riseOffset, rawOffset, dt, cfg.CameraRiseOffsetSmoothTime);
+            float verticalOffset = _riseOffset;
 
             LockCameraPlan plan = LockCameraSolver.Solve(playerFoot, player.Facing, targetFoot, verticalOffset, cfg);
             CurrentDistance = plan.Distance;
             CurrentLookAtWeight = plan.LookAtWeight;
 
-            // ② 注视点：独立分轴阻尼（水平 0.1s / 垂直 0s）
-            Vector3 rawLookAt = SimulationDriver.ToUnity(plan.LookAt);
-            Vector3 lookAt = SmoothLookAt(rawLookAt, dt, cfg);
-
-            Vector3 desired = ResolveCollision(lookAt, SimulationDriver.ToUnity(plan.Position));
+            Vector3 anchor = SimulationDriver.ToUnity(playerFoot) + Vector3.up * cfg.LockCameraAnchorHeight;
+            Vector3 plannedPosition = SimulationDriver.ToUnity(plan.Position);
+            Vector3 desired = ResolveCollision(anchor, plannedPosition);
 
             // §5.4：最小 2.5m —— 碰撞回退可能把相机顶到脸上，这里再钳一次
             Vector3 playerChest = SimulationDriver.ToUnity(playerFoot) + Vector3.up * cfg.ChestHeight;
@@ -159,20 +242,20 @@ namespace DSH.Presentation
                     ? playerChest + offset.normalized * minDistance
                     : playerChest - Vector3.forward * minDistance;
 
-            // ③ 单帧位移上限：切目标瞬间不许一步跳过去（§5.4「速度不突变」）
+            // ③ 极坐标跟随：绕注视点锚走弧，方位角单独限速
+            Vector3 position = OrbitTowards(anchor, desired, dt, cfg, player);
+
+            // ④ 单帧位移上限：切目标瞬间不许一步跳过去（§5.4「速度不突变」）
             Vec3 currentLogic = SimulationDriver.ToLogic(transform.position);
-            Vec3 desiredLogic = SimulationDriver.ToLogic(desired);
-            Vec3 limitedLogic = LockCameraSolver.LimitStep(
-                currentLogic, desiredLogic, cfg.LockCameraMaxStepPerFrame);
-            Vector3 limited = SimulationDriver.ToUnity(limitedLogic);
+            Vec3 orbitLogic = SimulationDriver.ToLogic(position);
+            position = SimulationDriver.ToUnity(
+                LockCameraSolver.LimitStep(currentLogic, orbitLogic, cfg.LockCameraMaxStepPerFrame * (dt * 60f)));
 
-            // ④ 分轴 SmoothDamp：按速度切档决定阻尼（本家 MoveSpeed）
-            Vector3 position = SmoothPosition(limited, dt, cfg, player);
-
-            // ⑤ 横移滚转（冲刺结束后延迟回正；上限按 Near 10° / Far 5° 插值）
+            // ⑤ 横移滚转（冲刺结束后延迟回正；上限按 Near/Far 插值，量级 ~1°）
             UpdateRoll(dt, cfg, player, rigBlend);
 
             // ⑥ 震动叠加 + 写回
+            Vector3 lookAt = OrbitLookAt(anchor, plannedPosition, position, SimulationDriver.ToUnity(plan.LookAt), dt, cfg);
             Vector3 lookDirection = lookAt - position;
             if (lookDirection.sqrMagnitude < 1e-8f) lookDirection = transform.forward; // 重合时别让 LookRotation 报零向量
             Quaternion rotation = Quaternion.LookRotation(lookDirection, Vector3.up);
@@ -181,59 +264,83 @@ namespace DSH.Presentation
             rotation *= Quaternion.Euler(0f, 0f, _roll + shakeRoll);
 
             transform.rotation = rotation;
-            transform.position = position + (shake != null ? rotation * shake.LocalOffset : Vector3.zero);
+            _appliedShake = shake != null ? rotation * shake.LocalOffset : Vector3.zero;
+            transform.position = position + _appliedShake;
         }
 
         /// <summary>
-        /// 位置平滑（分轴）。水平阻尼由**速度档位**决定（本家 MoveSpeed：静止 3.0 / 低速 1.0 /
-        /// 中速 10.0 / 高速 20.0，平滑时间 = 1/响应速度），垂直固定用 `CameraFollowDampingVertical`。
+        /// **极坐标跟随**（移植自同源项目 AuroraCircuit 的锁定分支）。
         ///
-        /// 注意：档位阻尼是**直接用的**，不再和 `CameraFollowDampingHorizontal` 取小 ——
-        /// 那两个是两条不同的路径（MoveSpeed 管跟随位移，FollowDampingTime 管别的层），
-        /// 取 min 会把中速档（0.1s）悄悄压成高速档（0.05s），档位就白设了。
+        /// 把相机相对**注视点锚**的位置拆成三个量分别逼近目标：
+        ///   - 方位角（绕 yaw）：指数逼近 + **限角速度** `CameraYawTurnDegreesPerSecond`
+        ///   - 水平半径：指数逼近（时间常数用速度档位，本家 MoveSpeed）
+        ///   - 高度：指数逼近（`CameraFollowDampingVertical`，本家 0.02s 很快）
+        ///
+        /// 为什么不用直角坐标插值：切目标、或者对手从身边绕到背后时，"远离目标"的方向会突然翻转，
+        /// 直角插值会让相机沿一条**穿过玩家身体**的直线过去；极坐标是绕弧走，构图不塌。
+        /// 方位角限速则是为了"绕背"那一刻不要把镜头甩出去 —— 角速度比线速度更容易让人晕。
         /// </summary>
-        private Vector3 SmoothPosition(Vector3 desired, float dt, SimConfig cfg, FighterSim player)
+        private Vector3 OrbitTowards(Vector3 anchor, Vector3 desired, float dt, SimConfig cfg, FighterSim player)
         {
             if (dt <= 0f) return transform.position;
+
+            Vector3 current = transform.position;
 
             float planarSpeed = player.Velocity.Length;
             CurrentTier = CameraFeel.TierFor(planarSpeed, cfg);
 
-            float horizontal = CameraFeel.PositionSmoothTime(CurrentTier, cfg);
-            float vertical = cfg.CameraFollowDampingVertical;
+            float tau = CameraFeel.PositionSmoothTime(CurrentTier, cfg);
+            float k = 1f - Mathf.Exp(-dt / Mathf.Max(0.001f, tau));
+            float maxTurn = Mathf.Max(0f, cfg.CameraYawTurnDegreesPerSecond) * Mathf.Deg2Rad * dt;
 
-            Vector3 current = transform.position;
-            Vector3 currentH = new Vector3(current.x, 0f, current.z);
-            Vector3 desiredH = new Vector3(desired.x, 0f, desired.z);
+            // 水平面做极坐标（方位角限速 + 半径插值），垂直方向单独指数逼近
+            Vec2 curRel = new Vec2(current.x - anchor.x, current.z - anchor.z);
+            Vec2 desRel = new Vec2(desired.x - anchor.x, desired.z - anchor.z);
+            Vec2 planar = CameraFeel.OrbitStep(curRel, desRel, k, maxTurn);
 
-            currentH = Vector3.SmoothDamp(currentH, desiredH, ref _followVelocityH, Mathf.Max(0.001f, horizontal));
-            float y = Mathf.SmoothDamp(current.y, desired.y, ref _followVelocityV, Mathf.Max(0.001f, vertical));
+            float verticalTau = Mathf.Max(0.001f, cfg.CameraFollowDampingVertical);
+            float kv = 1f - Mathf.Exp(-dt / verticalTau);
+            float y = Mathf.Lerp(current.y, desired.y, kv);
 
-            return new Vector3(currentH.x, y, currentH.z);
+            return new Vector3(anchor.x + planar.X, y, anchor.z + planar.Y);
         }
 
-        /// <summary>注视点平滑：水平 0.1s、垂直 0s（本家纵向零延迟，别加时间否则晃）。</summary>
-        private Vector3 SmoothLookAt(Vector3 desired, float dt, SimConfig cfg)
+        // 在当前悬臂坐标系里取注视点。即使新目标在正后方，视线和机位也会走同一段弧。
+        private Vector3 OrbitLookAt(Vector3 anchor, Vector3 planned, Vector3 position, Vector3 aim,
+            float dt, SimConfig cfg)
         {
-            if (!_lookAtInitialized || dt <= 0f)
+            Vector3 plannedArm = Vector3.ProjectOnPlane(planned - anchor, Vector3.up);
+            Vector3 actualArm = Vector3.ProjectOnPlane(position - anchor, Vector3.up);
+            Vector3 reach = Vector3.ProjectOnPlane(aim - anchor, Vector3.up);
+            if (!_lookAtInitialized)
             {
-                _lookAt = desired;
+                _lookReach = reach.magnitude;
+                _lookAt = aim;
                 _lookAtInitialized = true;
-                return _lookAt;
             }
+            _lookReach = Mathf.SmoothDamp(_lookReach, reach.magnitude, ref _lookReachVelocity,
+                cfg.CameraLookAtDampingHorizontal, Mathf.Infinity, dt);
+            float y = cfg.CameraLookAtDampingVertical <= 0f ? aim.y :
+                Mathf.SmoothDamp(_lookAt.y, aim.y, ref _lookVelocityV, cfg.CameraLookAtDampingVertical, Mathf.Infinity, dt);
+            Vec2 direction = CameraFeel.AimAlongOrbit(new Vec2(reach.x, reach.z).Normalized,
+                new Vec2(plannedArm.x, plannedArm.z), new Vec2(actualArm.x, actualArm.z));
+            Vector3 point = anchor + new Vector3(direction.X, 0f, direction.Y) * _lookReach;
+            point.y = y;
 
-            Vector3 currentH = new Vector3(_lookAt.x, 0f, _lookAt.z);
-            Vector3 desiredH = new Vector3(desired.x, 0f, desired.z);
-            currentH = Vector3.SmoothDamp(currentH, desiredH, ref _lookVelocityH,
-                Mathf.Max(0.001f, cfg.CameraLookAtDampingHorizontal));
-
-            float y = cfg.CameraLookAtDampingVertical <= 0f
-                ? desired.y
-                : Mathf.SmoothDamp(_lookAt.y, desired.y, ref _lookVelocityV,
-                    Mathf.Max(0.001f, cfg.CameraLookAtDampingVertical));
-
-            _lookAt = new Vector3(currentH.x, y, currentH.z);
-            return _lookAt;
+            // 留出机身上下缘：高低差过大时，限住相对自机胸口的俯仰角。
+            if (_camera != null)
+            {
+                Vector3 chest = anchor + Vector3.up * (cfg.ChestHeight - cfg.LockCameraAnchorHeight);
+                Vector3 toChest = chest - position;
+                float chestPitch = Mathf.Atan2(toChest.y, Vector3.ProjectOnPlane(toChest, Vector3.up).magnitude);
+                float depth = Vector3.ProjectOnPlane(point - position, Vector3.up).magnitude;
+                float pitch = Mathf.Atan2(point.y - position.y, depth);
+                float margin = _camera.fieldOfView * Mathf.Deg2Rad * 0.32f;
+                float limited = Mathf.Clamp(pitch, chestPitch - margin, chestPitch + margin);
+                if (limited != pitch) point.y = position.y + Mathf.Tan(limited) * depth;
+            }
+            _lookAt.y = y;
+            return point;
         }
 
         /// <summary>
@@ -244,7 +351,11 @@ namespace DSH.Presentation
         private void UpdateRoll(float dt, SimConfig cfg, FighterSim player, float rigBlend)
         {
             bool dashing = player.State == FighterState.BoostDash || player.State == FighterState.Boost;
-            if (_wasDashing && !dashing) _dashEndedAt = Time.time;
+            if (_wasDashing && !dashing)
+            {
+                _dashEndedAt = Time.time;
+                _rollAtDashEnd = _roll; // 锁定这一刻的姿态：之后按"从它出发、smoothstep 归零"算
+            }
             _wasDashing = dashing;
 
             if (dashing)
@@ -256,8 +367,8 @@ namespace DSH.Presentation
                 return;
             }
 
-            float sinceDashEnd = Time.time - _dashEndedAt;
-            _roll = CameraFeel.RollRevertStep(_roll, dt, sinceDashEnd, cfg);
+            // 幂等：直接由"距冲刺结束多久"算当前角度，不依赖上一帧（掉帧也不会改回正进度）
+            _roll = CameraFeel.RollRevertAt(_rollAtDashEnd, Time.time - _dashEndedAt, cfg);
         }
 
         /// <summary>无锁定：老规矩，站在机体背后（手感参数照旧，不套锁定构型）。</summary>
@@ -266,6 +377,10 @@ namespace DSH.Presentation
             // 滚转归零走平滑，不硬置 0：硬置会让"丢锁 → 再锁"的瞬间跳 5°
             _roll = dt > 0f ? Mathf.MoveTowards(_roll, 0f, 90f * dt) : 0f;
 
+            _focusInitialized = false;
+            _lookReach = 0f;
+            _lookReachVelocity = 0f;
+            _lookVelocityV = 0f;
             Transform t = fallbackTarget;
             if (t == null && driver != null && driver.Player != null)
             {
