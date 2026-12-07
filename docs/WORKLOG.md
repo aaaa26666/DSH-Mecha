@@ -8,6 +8,46 @@
 
 ---
 
+## 2026-12-07 · 阶段 2 收尾：EXVS2IB 镜头手感校准、空中 Zunda、悬停防御与 SF6 帧数表
+
+### 结论
+
+基于 EXVS2IB 实机录像（205s 连续对战逐帧光流 + 4fps 关键拍拆解）与上机试玩反馈，完成阶段 2 最后一轮手感与训练场收口，准备进入阶段 3（`G3`）：
+
+1. **相机与表现层去抖**（`G2-8` / §5.4）：按实测将主玩法滚转归 `0°`、FOV 冲击压至 `1.2°/0.6°`、水平转向限速定为 `240°/s`（防近身左右 BD 甩飞锁定目标），新增纯平行横向弹性滞后（`0.55m`）与着地硬直柔化垂直阻尼（`0.14s`）；接入 `FrameClock.Alpha` 渲染层插值彻底消除 60Hz 逻辑帧与高刷渲染帧之间的锯齿抖动。
+2. **`G2-6` 干净运行辨识度 + SF6 风格帧数表**：在纯表现层补齐主射 3D 光束残影、近战刀光、命中橙金爆闪、防御光盾与弹胀高光、受击红闪、BD/Step 喷口光焰及 `CameraShake` 档位联动；在 [TrainingHud.cs](../Assets/_Project/Runtime/Presentation/TrainingHud.cs) 内置 `F3` 开关的 60F 双轨实时帧数表（随 `F1` 干净运行一并隐藏）。
+3. **空中主射 3D 瞄准、惯性保留与 Zunda 连射**：`moves.csv` 主射 `br` 开启 `lock_turn = 1`；`CombatSweep` 升级三维轴向扫掠，锁定远程沿枪口→目标胸口 3D 判定；空中主射保留横向惯性且前摇/持续帧悬停不直坠；`CancelTable` 将 `BD → Shoot` 从 `0.35`（21F）放开到 `0.05`（3F），打通 `BR ↔ BD` Zunda 连射。
+4. **EXVS 悬停耗气防御**：防御期间维持高度静止、持续消耗气槽（`25/s`），支持 BD / Step / 主射 / 格斗（及觉醒）取消，过热时强制破盾坠地吃过热硬直。
+
+### 实测
+
+- 静态门禁：`.\run-tests.ps1` → `[gates] PASS (C1/C2/C3/privacy, 27 simulation files scanned)`
+- fast 层单元测试：**252 / 252 通过**（较上一批 `244` 新增 8 条：相机滚转/转向/横向滞后/落地阻尼、主射强转、空中主射 3D 命中、Zunda 取消与空中惯性、防御保高耗气与过热落地）
+- `docs/MEASURE.md` 漂移守卫：`.\run-tests.ps1 -UpdateMeasure` 确认最新无漂移
+
+### 改动清单
+
+| 文件 | 改动 |
+| --- | --- |
+| `Simulation/CameraFeel.cs` | 新增 `LateralLagTarget`、`VerticalFollowDampingFor` |
+| `Simulation/CombatSweep.cs` / `Simulation/SimWorld.cs` | 新增 3D 轴向 `Connects` 与 `AimAxisFor` 锁定远程俯仰判定 |
+| `Simulation/CancelRules.cs` | `BoostDash → Shoot` 取消窗口由 `0.35` 调至 `0.05`（3F） |
+| `Simulation/FighterSim.cs` | 空中主射惯性保留与悬停；新增 `TickGuard` / `TryBeginGuard` 悬停耗气防御、BD/Step/武装取消与过热破盾落地 |
+| `Simulation/SimConfig.cs` | 更新相机手感参数（0° 滚转、240°/s 转向、1.2°/0.6° FOV、横向滞后与落地阻尼）及 `GuardDrainPerSecond` |
+| `Data/framedata/a/moves.csv`（及自动重导 `moves.asset`） | 主射 `br` 的 `lock_turn` 由 `0` 改为 `1` |
+| `Presentation/SimulationDriver.cs` / `LockOnCamera.cs` / `FighterView.cs` | 接入 `FrameClock.Alpha` 渲染插值、无反馈横向滞后、车身前倾/侧倾/着地下蹲、`G2-6` 干净运行光束/刀光/盾牌/爆闪与震屏联动 |
+| `Presentation/TrainingHud.cs` | 新增 `F3` 开关的《街霸 6》风格 60F 双轨帧数表（含自动定格与实时帧差） |
+| `Tests/EditMode/{CameraFeel,BoostDash,TargetLock,FighterSim}Tests.cs` | 同步并新增 8 条回归断言 |
+
+### 刻意未做
+
+| 项 | 为什么不做 |
+| --- | --- |
+| 在本批补跑 Unity EditMode 批处理 | 编辑器实例正开着占用 `Temp/UnityLockfile`，留待切阶段关编辑器时补跑刷新 `GATE-EVIDENCE.md` |
+| 提前在 G2 塞入 2v2 Cost 结算与觉醒效果 | 归属阶段 3（`G3`），本批收口后再按 `G3-1..G3-10` 逐项推进 |
+
+---
+
 ## 2026-12-06 · 阶段 2 收口：Unity 层解锁复测 + 实测表变成生成物
 
 ### 结论
