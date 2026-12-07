@@ -1,0 +1,26 @@
+name: Simulation CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  fast-gates-and-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Static Architecture & Privacy Gates (C1/C2/C3/§5.7)
+        shell: pwsh
+        run: ./scripts/check-gates.ps1
+
+      - name: Run Pure .NET Simulation Tests (G1-6)
+        run: dotnet test Tests/PureDotnet/DSH.Simulation.Tests.csproj --nologo --verbosity minimal

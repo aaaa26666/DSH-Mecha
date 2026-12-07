@@ -1,19 +1,39 @@
 #!/bin/sh
 #
-# 提交前跑 fast 层测试（纯 .NET，约 2 秒）。
-# 作用等价于 CI 的第一道关：挡编译错误与测试回归。
+# Pre-commit hook:
+# 1) Static architecture & privacy gates via scripts/check-gates.ps1 (C1/C2/C3/§5.7)
+# 2) Pure .NET fast tests (~2s)
 #
-# 跳过：git commit --no-verify
-# 不用 --no-verify 的话，测试红了就提交不上去 —— 这是设计。
-#
-# 注意：本文件必须保持 LF 行尾与可执行位（git update-index --chmod=+x）。
+# Bypass (not recommended): git commit --no-verify
+# Keep LF line endings and executable bit (git update-index --chmod=+x).
 
-DOTNET='E:/dotnet/sdk10/dotnet.exe'
 CSPROJ='Tests/PureDotnet/DSH.Simulation.Tests.csproj'
+GATES='scripts/check-gates.ps1'
 
-if [ ! -f "$DOTNET" ]; then
-    echo "[pre-commit] dotnet not found: $DOTNET" >&2
-    echo "[pre-commit] see README.md and Git 版本控制 section" >&2
+if [ -n "$DSH_DOTNET" ] && [ -f "$DSH_DOTNET" ]; then
+    DOTNET="$DSH_DOTNET"
+elif [ -f 'E:/dotnet/sdk10/dotnet.exe' ]; then
+    DOTNET='E:/dotnet/sdk10/dotnet.exe'
+elif command -v dotnet >/dev/null 2>&1; then
+    DOTNET="$(command -v dotnet)"
+else
+    echo "[pre-commit] dotnet SDK not found in E:/dotnet/sdk10/dotnet.exe or PATH" >&2
+    exit 1
+fi
+
+if [ -f "$GATES" ]; then
+    echo "[pre-commit] static gates (C1/C2/C3/privacy) ..."
+    if command -v pwsh >/dev/null 2>&1; then
+        pwsh -NoProfile -File "$GATES" || exit 1
+    elif command -v powershell.exe >/dev/null 2>&1; then
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$GATES" || exit 1
+    fi
+fi
+
+# Block staged private REF docs or capture videos before they ever enter git history
+if git diff --cached --name-only | grep -E '^(docs/REF-.*\.md|docs/captures/.*\.(mp4|mov|mkv))$' >/tmp/dsh_gate.log 2>&1; then
+    echo "[pre-commit] FAILED [§5.7] Private doc or capture video staged:" >&2
+    cat /tmp/dsh_gate.log >&2
     exit 1
 fi
 
