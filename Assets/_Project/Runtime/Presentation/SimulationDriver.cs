@@ -76,6 +76,8 @@ namespace DSH.Presentation
         private IInputSource _source = new NullInputSource();
         private InputFrame[] _frameInputs;
         private ILockOcclusionProbe _occlusion;
+        private Vec3[] _prevFoot;
+        private float[] _prevFacing;
 
         public SimWorld World => _world;
         public FighterSim Player => _player;
@@ -111,6 +113,9 @@ namespace DSH.Presentation
 
             _occlusion = BuildOcclusionProbe();
             _frameInputs = new InputFrame[_world.Fighters.Count];
+            _prevFoot = new Vec3[_world.Fighters.Count];
+            _prevFacing = new float[_world.Fighters.Count];
+            SnapshotFighterPoses();
 
             _source = playerInputSource as IInputSource;
             if (_source == null) _source = GetComponent<IInputSource>();
@@ -204,6 +209,7 @@ namespace DSH.Presentation
 
         private void AdvanceOneTick()
         {
+            SnapshotFighterPoses();
             for (int f = 0; f < _frameInputs.Length; f++)
                 _frameInputs[f] = InputFrame.Empty(_world.Tick);
 
@@ -226,6 +232,39 @@ namespace DSH.Presentation
         {
             if (!Ready) return;
             AdvanceOneTick();
+            if (!running) SnapshotFighterPoses();
+        }
+
+        /// <summary>渲染层插值后的脚底逻辑坐标（纯表现，不改模拟层 C1/C2）。</summary>
+        public Vec3 InterpolatedFoot(int index)
+        {
+            FighterSim f = FighterAt(index);
+            if (f == null) return default;
+            Vec3 curr = new Vec3(f.Position.X, f.Position.Y, f.Height);
+            if (!running || _prevFoot == null || index >= _prevFoot.Length) return curr;
+            return Vec3.Lerp(_prevFoot[index], curr, _clock.Alpha);
+        }
+
+        /// <summary>渲染层插值后的机体朝向弧度（最短角插值，纯表现）。</summary>
+        public float InterpolatedFacing(int index)
+        {
+            FighterSim f = FighterAt(index);
+            if (f == null) return 0f;
+            if (!running || _prevFacing == null || index >= _prevFacing.Length) return f.Facing;
+            float prev = _prevFacing[index];
+            return prev + MechMath.DeltaAngle(prev, f.Facing) * _clock.Alpha;
+        }
+
+        private void SnapshotFighterPoses()
+        {
+            if (_world == null || _prevFoot == null) return;
+            int count = Mathf.Min(_prevFoot.Length, _world.Fighters.Count);
+            for (int i = 0; i < count; i++)
+            {
+                FighterSim f = _world.Fighters[i];
+                _prevFoot[i] = new Vec3(f.Position.X, f.Position.Y, f.Height);
+                _prevFacing[i] = f.Facing;
+            }
         }
 
         private LockContext BuildLockContext()

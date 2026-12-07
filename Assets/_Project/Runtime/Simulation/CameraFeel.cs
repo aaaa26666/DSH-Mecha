@@ -341,6 +341,30 @@ namespace DSH.Simulation
         public static float PositionSmoothTimeForSpeed(float planarSpeed, SimConfig cfg)
             => PositionSmoothTime(TierFor(planarSpeed, cfg), cfg);
 
+        /// <summary>
+        /// 按机体状态选择垂直跟随阻尼：着地硬直期间用更柔和的 `CameraLandingVerticalDamping`，
+        /// 让角色在画面内自然下沉而不带相机点头（EXVS2IB 过热着地实测）。
+        /// </summary>
+        public static float VerticalFollowDampingFor(FighterState state, SimConfig cfg)
+            => state == FighterState.Land
+                ? MechMath.Max(cfg.CameraFollowDampingVertical, cfg.CameraLandingVerticalDamping)
+                : cfg.CameraFollowDampingVertical;
+
+        /// <summary>
+        /// 横移速度 → 相机侧向弹性滞后目标量（米，相机右向为正）。
+        /// 方向与横移速度**相反**：向右 BD 时相机略滞后在左侧，自机顺势推出到画面中偏右（+7%），
+        /// 锁定目标微偏左，减速后平滑回正。
+        /// </summary>
+        public static float LateralLagTarget(float lateralSpeed, SimConfig cfg)
+        {
+            float cap = MechMath.Max(0f, cfg.CameraLateralLagMax);
+            if (cap <= 0f) return 0f;
+
+            float reference = MechMath.Max(1f, cfg.BoostSpeed);
+            float t = MechMath.Clamp(lateralSpeed / reference, -1f, 1f);
+            return -t * cap;
+        }
+
         // =====================================================================
         // 构型：Near ↔ Far × 正常 ↔ 仰视/俯视
         // =====================================================================

@@ -200,8 +200,11 @@ namespace DSH.Simulation
                 case FighterState.Idle:
                 case FighterState.Walk:
                 case FighterState.Boost:
-                case FighterState.Guard:
                     TickGroundedFree(intent);
+                    break;
+
+                case FighterState.Guard:
+                    TickGuard(intent);
                     break;
 
                 case FighterState.Jump:
@@ -282,14 +285,6 @@ namespace DSH.Simulation
         {
             if (TryStartAction(intent)) return;
 
-            // 防御是"按住维持"的动作：按下那一帧由 TryStartAction 进 Guard，之后靠 Held 续着。
-            // 放在 TryStartAction 之后，是为了让"盾取消成射击/格斗"仍然优先。
-            if (State == FighterState.Guard && intent.HeldAny(InputButtons.Guard))
-            {
-                SetVelocity(Vec2.Zero);
-                return;
-            }
-
             if (intent.HasDirection)
             {
                 // 锁定时的"面朝对手"**只在有方向输入时**生效（出招另有 `lock_turn` 瞬转）。
@@ -308,6 +303,38 @@ namespace DSH.Simulation
             {
                 SetVelocity(Vec2.Zero);
                 State = FighterState.Idle;
+            }
+        }
+
+        /// <summary>
+        /// 防御（举盾）每帧推进：维持当前高度静止并持续消耗气槽，直到被 BD 或武装（射击/格斗）取消；
+        /// 若防御期间气槽过热，立刻强制解除防御并下落/着地。
+        /// </summary>
+        private void TickGuard(Intent intent)
+        {
+            if (intent.PressedAny(InputButtons.Awaken))
+            {
+                BeginAwaken();
+                return;
+            }
+
+            // 仅允许被 BD、Step 或武装（射击 / 格斗）主动取消
+            if (intent.PressedAny(InputButtons.Melee) && TryBeginMove(MoveType.Melee, null)) return;
+            if (intent.PressedAny(InputButtons.Shoot) && TryBeginMove(MoveType.Ranged, null)) return;
+            if (intent.PressedAny(InputButtons.Boost) && TryBeginBoostDash(intent.Stick)) return;
+            if (_newDirection && intent.HasDirection && RegisterTapAndCheckDouble(intent.Stick))
+            {
+                if (TryBeginStep(intent.Stick)) return;
+            }
+
+            SetVelocity(Vec2.Zero);
+            VerticalSpeed = 0f;
+            Boost.DrainPerSecond(_cfg.GuardDrainPerSecond);
+
+            if (Boost.Overheated)
+            {
+                if (Grounded) OnLanded();
+                else State = FighterState.Fall;
             }
         }
 
@@ -555,8 +582,7 @@ namespace DSH.Simulation
 
             if (intent.PressedAny(InputButtons.Guard) && Allowed(from, CancelTag.Guard))
             {
-                BeginGuard();
-                return true;
+                if (TryBeginGuard()) return true;
             }
 
             // 觉醒不登记在取消表里：它随时可开，但**只从自由态开**（`IsActionable`）——
@@ -667,10 +693,13 @@ namespace DSH.Simulation
 
             Move.Advance();
 
+            // 空中主射保留并平滑衰减水平惯性，不把机体一帧钉死在半空
+            if (!Grounded && Move.Row.Type == MoveType.Ranged) DampAirInertia();
+
             if (Move.IsFinished)
             {
                 Move = null;
-                SetVelocity(Vec2.Zero);
+                if (Grounded) SetVelocity(Vec2.Zero);
                 State = Grounded ? FighterState.Idle : FighterState.Fall;
             }
         }
@@ -690,8 +719,7 @@ namespace DSH.Simulation
 
             if (intent.PressedAny(InputButtons.Guard) && Move.CanCancelTo(CancelKind.Guard))
             {
-                BeginGuard();
-                return true;
+                if (TryBeginGuard()) return true;
             }
 
             // 招式取消到招式：cancel_to 里点名了目标招式 id
@@ -774,8 +802,7 @@ namespace DSH.Simulation
 
             if (intent.PressedAny(InputButtons.Guard))
             {
-                BeginGuard();
-                return true;
+                if (TryBeginGuard()) return true;
             }
 
             return false;
@@ -792,7 +819,16 @@ namespace DSH.Simulation
             Move = new MoveRuntime(row);
             State = FighterState.Attack;
             StateFrame = 0;
-            SetVelocity(Vec2.Zero);
+
+            // 空中远程（如 BD/惯性跳接主射）：保留水平惯性并止住下坠初速，不再原地钉死直坠
+            if (!Grounded && type == MoveType.Ranged)
+            {
+                if (VerticalSpeed < 0f) VerticalSpeed = 0f;
+            }
+            else
+            {
+                SetVelocity(Vec2.Zero);
+            }
 
             // `lock_turn = 1`：起手瞬间把机体对向锁定目标（本家的"起手追尾"）。
             // 只有这一处允许**瞬转** —— 慢慢收的话起手那一刀会打向空气。
@@ -960,11 +996,15 @@ namespace DSH.Simulation
             return true;
         }
 
-        private void BeginGuard()
+        private bool TryBeginGuard()
         {
+            if (Boost.Overheated) return false;
             State = FighterState.Guard;
             StateFrame = 0;
             SetVelocity(Vec2.Zero);
+            VerticalSpeed = 0f;
+            if (_hasLockTarget) Facing = _lockFacing;
+            return true;
         }
 
         private void BeginAwaken()
@@ -1047,14 +1087,30 @@ namespace DSH.Simulation
                 return;
             }
 
-            // Jump / Fall / DashEnd 吃全重力；其它状态贴地时不垂直积分
+            // 防御中悬停保高（不吃重力），直到被取消或过热退出
+            if (State == FighterState.Guard)
+            {
+                VerticalSpeed = 0f;
+                return;
+            }
+
+            // 空中远程射击：前摇+持续帧悬停不掉高（支撑空中 Zunda 连射），后摇再轻重力下落
+            bool airRanged = State == FighterState.Attack && Move != null && Move.Row.Type == MoveType.Ranged && !Grounded;
+            if (airRanged && Move.Frame < Move.Row.Startup + Move.Row.Active)
+            {
+                VerticalSpeed = 0f;
+                return;
+            }
+
+            // Jump / Fall / DashEnd 吃全重力；空中远程后摇吃 35% 轻重力；其它状态贴地时不垂直积分
             // —— 否则地面动作的第一帧就会被算成"落地"。
-            if (!falling && !dashEnd &&
+            if (!falling && !dashEnd && !airRanged &&
                 Height <= SimConfig.Epsilon && VerticalSpeed <= SimConfig.Epsilon)
                 return;
 
             Height += VerticalSpeed * MechMath.SecondsPerFrame;
-            VerticalSpeed -= MechMath.PerFrame(_cfg.Gravity);
+            float gravityScale = airRanged ? 0.35f : 1f;
+            VerticalSpeed -= MechMath.PerFrame(_cfg.Gravity * gravityScale);
 
             if (Height >= _cfg.CeilingHeight)
             {

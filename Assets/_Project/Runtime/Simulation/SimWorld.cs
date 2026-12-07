@@ -188,7 +188,8 @@ namespace DSH.Simulation
                     FighterSim target = _fighters[j];
                     Vec3 relative = Vec3.FromPlanar(target.Position - source.Position,
                         target.Height - source.Height + _cfg.ChestHeight - shot.Row.HitboxHeight);
-                    if (CombatSweep.Connects(relative, relative, Vec2.FromAngle(source.Facing),
+                    Vec3 aimAxis = AimAxisFor(i, source, shot.Row, Vec2.FromAngle(source.Facing));
+                    if (CombatSweep.Connects(relative, relative, aimAxis,
                         shot.Row.HitboxReach, shot.Row.HitboxRadius + _cfg.HurtRadius)) shot.ThreatenedFighter = j;
                 }
                 if (shot.ThreatenedFighter >= 0)
@@ -226,6 +227,7 @@ namespace DSH.Simulation
 
                 MoveRow row = move.Row;
                 Vec2 forward = Vec2.FromAngle(source.Facing);
+                Vec3 aimAxis = AimAxisFor(i, source, row, forward);
                 Vec3 height = new Vec3(0f, 0f, _cfg.ChestHeight - row.HitboxHeight);
                 for (int j = 0; j < _fighters.Count; j++)
                 {
@@ -235,7 +237,7 @@ namespace DSH.Simulation
 
                     Vec3 from = _previousFeet[j] - _previousFeet[i] + height;
                     Vec3 to = Vec3.FromPlanar(target.Position - source.Position, target.Height - source.Height) + height;
-                    if (!CombatSweep.Connects(from, to, forward, row.HitboxReach, row.HitboxRadius + _cfg.HurtRadius)) continue;
+                    if (!CombatSweep.Connects(from, to, aimAxis, row.HitboxReach, row.HitboxRadius + _cfg.HurtRadius)) continue;
 
                     bool blocked = target.State == FighterState.Guard &&
                         Vec2.Dot(Vec2.FromAngle(target.Facing), source.Position - target.Position) >= 0f;
@@ -261,6 +263,29 @@ namespace DSH.Simulation
                 if (source.HitstopFrames < row.Hitstop) source.ApplyHitstop(row.Hitstop);
                 if (target.HitstopFrames < row.Hitstop) target.ApplyHitstop(row.Hitstop);
             }
+        }
+
+        /// <summary>
+        /// 判定射线方向：带 lock_turn 的锁定远程攻击走 3D 指向目标胸口的俯仰轴，
+        /// 解决空中主射因纯水平射线打不中地面目标的问题；近战与无锁仍走水平轴。
+        /// </summary>
+        private Vec3 AimAxisFor(int attackerIndex, FighterSim source, MoveRow row, Vec2 forward)
+        {
+            if (row.Type == MoveType.Ranged && row.LockTurn)
+            {
+                TargetLock lk = LockOf(attackerIndex);
+                if (lk != null && lk.HasTarget && lk.TargetIndex >= 0 && lk.TargetIndex < _fighters.Count)
+                {
+                    FighterSim locked = _fighters[lk.TargetIndex];
+                    if (locked.Alive)
+                    {
+                        Vec3 toChest = Vec3.FromPlanar(locked.Position - source.Position,
+                            locked.Height + _cfg.ChestHeight - (source.Height + row.HitboxHeight));
+                        if (toChest.SqrLength > 1e-6f) return toChest.Normalized;
+                    }
+                }
+            }
+            return Vec3.FromPlanar(forward, 0f);
         }
 
         /// <summary>全状态哈希。同一逻辑帧序列必须给出同一个值（G2-1）。</summary>

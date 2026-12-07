@@ -716,18 +716,62 @@ namespace DSH.Tests.EditMode
         // ---------------------------------------------------------------- 受击状态
 
         [Test]
-        public void GuardHoldsWhileHeldAndDropsOnRelease()
+        public void GuardHoldsAltitudeDrainsBoostAndCancelsIntoBdOrWeapon()
         {
             FighterSim f = NewFighter(out _);
+            f.PlaceAt(Vec2.Zero, 8f, 0f);
 
             f.Tick(Press(0, InputButtons.Guard));
-            Assert.AreEqual(FighterState.Guard, f.State, "按下 Guard 进入防御");
+            Assert.AreEqual(FighterState.Guard, f.State, "空中按下 Guard 进入防御");
 
-            f.Tick(Hold(1, InputButtons.Guard));
-            Assert.AreEqual(FighterState.Guard, f.State, "按住时维持防御");
+            float boostBefore = f.Boost.Current;
+            for (int i = 0; i < 30; i++) Idle(f); // 松开防御键仍保持防御、高度不变、气槽持续消耗
 
-            Idle(f);
-            Assert.AreEqual(FighterState.Idle, f.State, "松开回到 Idle");
+            Assert.AreEqual(FighterState.Guard, f.State, "未被 BD/武装取消且未过热前维持防御");
+            Assert.AreEqual(8f, f.Height, 1e-4f, "防御期间维持高度不动");
+            Assert.Less(f.Boost.Current, boostBefore - 5f, "防御期间持续消耗气槽");
+
+            // 可被武装（主射）取消
+            f.Tick(Press(f.ElapsedFrames, InputButtons.Shoot));
+            Assert.AreEqual(FighterState.Attack, f.State, "防御可被主射取消");
+
+            // 重新开盾后可被 BD 取消
+            FighterSim f2 = NewFighter(out _);
+            f2.PlaceAt(Vec2.Zero, 8f, 0f);
+            f2.Tick(Press(0, InputButtons.Guard));
+            Idle(f2);
+            f2.Tick(Press(f2.ElapsedFrames, InputButtons.Boost));
+            Assert.AreEqual(FighterState.BoostDash, f2.State, "防御可被 BD 取消");
+
+            // 防御也可被双击方向 Step 取消
+            FighterSim f3 = NewFighter(out _);
+            f3.PlaceAt(Vec2.Zero, 8f, 0f);
+            f3.Tick(Press(0, InputButtons.Guard));
+            f3.Tick(TestMovesets.Frame(f3.ElapsedFrames, moveX: 1));
+            Idle(f3);
+            f3.Tick(TestMovesets.Frame(f3.ElapsedFrames, moveX: 1));
+            Assert.AreEqual(FighterState.Step, f3.State, "防御可被双击方向 Step 取消");
+        }
+
+        [Test]
+        public void GuardOverheatCancelsGuardAndDropsToGround()
+        {
+            FighterSim f = NewFighter(out _);
+            f.PlaceAt(Vec2.Zero, 6f, 0f);
+            f.Tick(Press(0, InputButtons.Guard));
+            Assert.AreEqual(FighterState.Guard, f.State);
+
+            // 一直维持防御直到过热
+            int safety = 400;
+            while (f.State == FighterState.Guard && safety-- > 0) Idle(f);
+
+            Assert.IsTrue(f.Boost.Overheated, "防御持续耗气直至过热");
+            Assert.AreEqual(FighterState.Fall, f.State, "空中过热立刻取消防御进入下落");
+
+            // 继续推进直至落地
+            for (int i = 0; i < 120 && !f.Grounded; i++) Idle(f);
+            Assert.IsTrue(f.Grounded, "过热解除防御后落回地面");
+            Assert.AreEqual(FighterState.Land, f.State, "落地进入过热着地硬直");
         }
 
         [Test]

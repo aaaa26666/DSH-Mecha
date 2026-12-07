@@ -367,6 +367,38 @@ namespace DSH.Tests.EditMode
         }
 
         [Test]
+        public void MainShotWithLockTurnSnapsFacingToLockedTarget()
+        {
+            SimConfig cfg = TestMovesets.Config();
+            SimWorld w = World(cfg, 3.14159265f, new Vec2(12f, 0f));
+
+            w.Step(Inputs(Empty(0), 2));
+            Assert.Greater(Math.Abs(w.Fighters[0].Facing), 1f, "起手前背对目标");
+
+            w.Step(Inputs(Press(1, InputButtons.Shoot), 2));   // br 的 lock_turn = 1
+
+            Assert.AreEqual(FighterState.Attack, w.Fighters[0].State);
+            Assert.Less(Math.Abs(MechMath.DeltaAngle(w.Fighters[0].Facing, 0f)), 1e-4f,
+                "主射 lock_turn = 1 时起手瞬间强转面向锁定目标，不能射歪");
+        }
+
+        [Test]
+        public void AerialMainShotHitsGroundedLockedTarget()
+        {
+            SimConfig cfg = TestMovesets.Config();
+            SimWorld w = World(cfg, 0f, new Vec2(10f, 0f));
+            w.Fighters[0].PlaceAt(Vec2.Zero, 6f, 0f); // 玩家在 6m 空中，敌人在 10m 地面
+
+            w.Step(Inputs(Empty(0), 2));              // 上锁
+            w.Step(Inputs(Press(1, InputButtons.Shoot), 2));
+
+            for (int t = 2; t <= 12; t++) w.Step(Inputs(Empty(t), 2));
+
+            Assert.AreEqual(1, w.Fighters[0].HitsLanded,
+                "空中主射必须沿 3D 锁定瞄准轴命中地面目标，不能因纯水平射线从头顶掠过");
+        }
+
+        [Test]
         public void MovementBecomesRelativeToTheAimAxisWhenLocked()
         {
             SimConfig cfg = TestMovesets.Config();

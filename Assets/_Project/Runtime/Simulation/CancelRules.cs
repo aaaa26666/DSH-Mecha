@@ -55,8 +55,8 @@ namespace DSH.Simulation
             // BD → BD：本家靠连续 BD 变向，所以起手即可再喷；方向没变时由调用方拦掉
             // （输入层按住会每帧报 Pressed，不拦就会每帧重扣一次起手成本）。
             new CancelRule(FighterState.BoostDash, CancelTag.BoostDash, 0.00f),
-            // BD → 射击：起手段（前 10F 起手 + 段内前 35%）不许出枪 —— 这是"BD 起手接射击"的节奏来源。
-            new CancelRule(FighterState.BoostDash, CancelTag.Shoot,    0.35f),
+            // BD → 射击：EXVS Zunda（BR↔BD 连射）核心节奏，起手 3 帧（0.05×60F）即可出枪。
+            new CancelRule(FighterState.BoostDash, CancelTag.Shoot,    0.05f),
             // BD → 格斗：比射击更晚，前冲接格斗要过半段。
             new CancelRule(FighterState.BoostDash, CancelTag.Melee,    0.50f),
 

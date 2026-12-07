@@ -5,14 +5,17 @@ namespace DSH.Simulation
         // Transform the hurt sphere trajectory into attack space. The attack spans
         // the muzzle-to-tip segment with a round tip and a flat rear cutoff.
         public static bool Connects(Vec3 from, Vec3 to, Vec2 forward, float reach, float radius)
+            => Connects(from, to, Vec3.FromPlanar(forward, 0f), reach, radius);
+
+        /// <summary>三维轴向扫掠判定：近战/无锁走水平轴，锁定远程走指向目标胸口的 3D 瞄准轴。</summary>
+        public static bool Connects(Vec3 from, Vec3 to, Vec3 axis, float reach, float radius)
         {
-            float x0 = Vec2.Dot(from.Planar, forward);
-            float x1 = Vec2.Dot(to.Planar, forward);
+            float x0 = Vec3.Dot(from, axis);
+            float x1 = Vec3.Dot(to, axis);
             if (x0 < 0f && x1 < 0f) return false;
             if (x0 < 0f) from = Vec3.Lerp(from, to, -x0 / (x1 - x0));
             if (x1 < 0f) to = Vec3.Lerp(to, from, -x1 / (x0 - x1));
 
-            Vec3 axis = Vec3.FromPlanar(forward, 0f);
             Vec3 delta = to - from;
             float dx = Vec3.Dot(delta, axis);
             // Squared distance is quadratic on either side of the tip plane.

@@ -339,24 +339,67 @@ namespace DSH.Tests.EditMode
         // ============================================================ 取消表
 
         [Test]
-        public void BoostDashToShootWaitsForThirtyFivePercentOfTheSegment()
+        public void BoostDashToShootOpensEarlyForZunda()
         {
-            // 本家 openAt 0.35（按段长 60F 归一化）= 起手 21 帧内不能出枪
+            // EXVS Zunda（BR↔BD 连射）：openAt 0.05（按段长 60F = 起手 3 帧内拦住，过 3 帧即可出枪）
             FighterSim early = NewFighter(out _, height: 20f);
             early.Tick(PressWithStick(0, InputButtons.Boost, 0, 1));
-            while (early.StateFrame < 18) early.Tick(Hold(early.ElapsedFrames, InputButtons.Boost)); // 30%
+            early.Tick(Hold(1, InputButtons.Boost)); // StateFrame = 1 (< 3F)
             Assert.AreEqual(FighterState.BoostDash, early.State);
             early.Tick(PressWhileHolding(early.ElapsedFrames, InputButtons.Shoot,
                 InputButtons.Boost | InputButtons.Shoot));
-            Assert.AreEqual(FighterState.BoostDash, early.State, "段内 30% 还不能出招（openAt 0.35）");
+            Assert.AreEqual(FighterState.BoostDash, early.State, "起手 3 帧内仍拦截，防第 0 帧误取消");
 
-            FighterSim late = NewFighter(out _, height: 20f);
-            late.Tick(PressWithStick(0, InputButtons.Boost, 0, 1));
-            while (late.StateFrame < 24) late.Tick(Hold(late.ElapsedFrames, InputButtons.Boost)); // 40%
-            Assert.AreEqual(FighterState.BoostDash, late.State);
-            late.Tick(PressWhileHolding(late.ElapsedFrames, InputButtons.Shoot,
+            FighterSim ready = NewFighter(out _, height: 20f);
+            ready.Tick(PressWithStick(0, InputButtons.Boost, 0, 1));
+            while (ready.StateFrame < 4) ready.Tick(Hold(ready.ElapsedFrames, InputButtons.Boost));
+            Assert.AreEqual(FighterState.BoostDash, ready.State);
+            ready.Tick(PressWhileHolding(ready.ElapsedFrames, InputButtons.Shoot,
                 InputButtons.Boost | InputButtons.Shoot));
-            Assert.AreEqual(FighterState.Attack, late.State, "过 35% 后 BD 取消射击成立（G2-3 取消路线）");
+            Assert.AreEqual(FighterState.Attack, ready.State, "过 3 帧后 BD 取消主射立刻成立（Zunda 节奏）");
+        }
+
+        [Test]
+        public void AerialMainShotPreservesInertiaAndHoversDuringStartupAndActive()
+        {
+            FighterSim f = NewFighter(out _, height: 10f);
+            f.Tick(PressWithStick(0, InputButtons.Boost, 1, 0));
+            while (f.StateFrame < 4) f.Tick(Hold(f.ElapsedFrames, InputButtons.Boost));
+            float heightBeforeShot = f.Height;
+
+            f.Tick(PressWhileHolding(f.ElapsedFrames, InputButtons.Shoot, InputButtons.Shoot));
+            Assert.AreEqual(FighterState.Attack, f.State);
+            Assert.Greater(f.Velocity.Length, 10f, "空中 BD 接主射必须保留水平惯性，不能一帧归零");
+
+            // 前摇 + 持续帧内应悬停不直坠
+            for (int i = 0; i < 9; i++) f.Tick(TestMovesets.Frame(f.ElapsedFrames));
+            Assert.AreEqual(heightBeforeShot, f.Height, 1e-3f, "主射前摇与持续帧内不直坠");
+        }
+
+        [Test]
+        public void ZundaRapidFireCyclesShootAndBoostDashRepeatedly()
+        {
+            FighterSim f = NewFighter(out _, height: 8f);
+            int shotsFired = 0;
+
+            for (int cycle = 0; cycle < 3; cycle++)
+            {
+                // 起手主射
+                f.Tick(TestMovesets.Frame(f.ElapsedFrames, InputButtons.Shoot, InputButtons.Shoot));
+                Assert.AreEqual(FighterState.Attack, f.State, $"第 {cycle + 1} 枪应成功出枪");
+                shotsFired++;
+
+                // 等到 cancel_from (11F) 立刻 BD 取消
+                while (f.State == FighterState.Attack && !f.CancelWindowOpen)
+                    f.Tick(TestMovesets.Frame(f.ElapsedFrames));
+                f.Tick(PressWithStick(f.ElapsedFrames, InputButtons.Boost, 1, 0));
+                Assert.AreEqual(FighterState.BoostDash, f.State, $"第 {cycle + 1} 枪后应能立刻 BD 取消");
+
+                // BD 4 帧后即可立刻接下一枪
+                while (f.StateFrame < 4) f.Tick(Hold(f.ElapsedFrames, InputButtons.Boost));
+            }
+
+            Assert.AreEqual(3, shotsFired);
         }
 
         [Test]
@@ -400,7 +443,7 @@ namespace DSH.Tests.EditMode
             // 表里的百分比就是本家 exitTime 的逻辑等价物（0.0 = 立即可切、0.9 = 末尾才切）。
             // 这几条写死在断言里：改窗口必须改这里，不能偷偷调。
             Assert.AreEqual(0.00f, CancelTable.OpenAtFor(FighterState.BoostDash, CancelTag.BoostDash), 1e-4f);
-            Assert.AreEqual(0.35f, CancelTable.OpenAtFor(FighterState.BoostDash, CancelTag.Shoot), 1e-4f);
+            Assert.AreEqual(0.05f, CancelTable.OpenAtFor(FighterState.BoostDash, CancelTag.Shoot), 1e-4f);
             Assert.AreEqual(0.50f, CancelTable.OpenAtFor(FighterState.BoostDash, CancelTag.Melee), 1e-4f);
             Assert.AreEqual(0.00f, CancelTable.OpenAtFor(FighterState.Step, CancelTag.BoostDash), 1e-4f);
             Assert.AreEqual(-1f, CancelTable.OpenAtFor(FighterState.Hitstun, CancelTag.BoostDash), 1e-4f,
@@ -409,7 +452,7 @@ namespace DSH.Tests.EditMode
 
             // 进度是"只涨不回落"的：过段瞬间窗口不能重新关上
             Assert.IsTrue(CancelTable.CanCancel(FighterState.BoostDash, CancelTag.Shoot, 0.9f));
-            Assert.IsFalse(CancelTable.CanCancel(FighterState.BoostDash, CancelTag.Shoot, 0.1f));
+            Assert.IsFalse(CancelTable.CanCancel(FighterState.BoostDash, CancelTag.Shoot, 0.02f));
         }
 
         [Test]

@@ -388,16 +388,54 @@ namespace DSH.Tests.EditMode
         {
             SimConfig cfg = Config();
 
-            // 同源项目（AuroraCircuit）的实测结论：主玩法镜头不滚，只有 Step 滚 ≈0.63°；
-            // 演出镜头的 bank 上限也被 clamp 在 ±3.5°。我们按"BD 比那边快"取 1.2° / 0.6°。
-            // ⚠ 这条断言是在**防回归**：之前取本家 ZRotate.MaxAngle = 10°，比那边大一个数量级，
-            //    结果无论怎么调回正曲线，滚转过程都肉眼可见（"突兀"、"落地还歪着"）。
-            Assert.LessOrEqual(cfg.CameraRollMaxDegreesNear, 2f, "近身滚转上限不许超过 2°");
-            Assert.LessOrEqual(cfg.CameraRollMaxDegreesFar, 1.5f, "远距更克制");
-            Assert.Greater(cfg.CameraRollMaxDegreesNear, cfg.CameraRollMaxDegreesFar, "近身比远距稍强");
+            // 2026-12-07 EXVS2IB 完整实战录像（50 帧跑道/地平线逐帧核验）：
+            // 主玩法战斗中相机地平线严格 0° 不滚转，动感交给机身侧倾姿态与横向弹性滞后。
+            Assert.AreEqual(0f, cfg.CameraRollMaxDegreesNear, 1e-4f, "主玩法近身滚转保持 0°");
+            Assert.AreEqual(0f, cfg.CameraRollMaxDegreesFar, 1e-4f, "主玩法远距滚转保持 0°");
 
             Assert.AreEqual(cfg.CameraRollMaxDegreesNear, CameraFeel.RollMaxFor(0f, cfg), 1e-4f);
             Assert.AreEqual(cfg.CameraRollMaxDegreesFar, CameraFeel.RollMaxFor(1f, cfg), 1e-4f);
+        }
+
+        [Test]
+        public void YawTurnSpeedStaysWithinEXVSComfortBand()
+        {
+            SimConfig cfg = Config();
+
+            // 6m 近距全速横向 BD（22 m/s）需要 ~210°/s 才不丢目标；上限 360°/s 防切锁瞬甩
+            Assert.GreaterOrEqual(cfg.CameraYawTurnDegreesPerSecond, 210f,
+                "低于 210°/s 在近距左右 BD 时会把锁定目标甩出画面外");
+            Assert.LessOrEqual(cfg.CameraYawTurnDegreesPerSecond, 360f,
+                "超过 360°/s 会在 180° 切锁时过快甩镜");
+        }
+
+        [Test]
+        public void LateralLagTrailsBehindDashDirectionAndClampsToMax()
+        {
+            SimConfig cfg = Config();
+
+            float rightDash = CameraFeel.LateralLagTarget(cfg.BoostSpeed, cfg);
+            float leftDash = CameraFeel.LateralLagTarget(-cfg.BoostSpeed, cfg);
+            float overSpeed = CameraFeel.LateralLagTarget(cfg.BoostSpeed * 3f, cfg);
+
+            Assert.AreEqual(-cfg.CameraLateralLagMax, rightDash, 1e-4f,
+                "向右 BD 时相机应滞后在左侧（负值），把自机推出到画面中偏右");
+            Assert.AreEqual(cfg.CameraLateralLagMax, leftDash, 1e-4f, "左右对称");
+            Assert.AreEqual(-cfg.CameraLateralLagMax, overSpeed, 1e-4f, "超速时必须钳在上限内");
+            Assert.AreEqual(0f, CameraFeel.LateralLagTarget(0f, cfg), 1e-4f, "无横移无滞后");
+        }
+
+        [Test]
+        public void LandingStunUsesSofterVerticalDampingThanNormalFollow()
+        {
+            SimConfig cfg = Config();
+
+            float normal = CameraFeel.VerticalFollowDampingFor(FighterState.Idle, cfg);
+            float landing = CameraFeel.VerticalFollowDampingFor(FighterState.Land, cfg);
+
+            Assert.AreEqual(cfg.CameraFollowDampingVertical, normal, 1e-4f);
+            Assert.Greater(landing, normal * 3f,
+                "着地硬直期垂直阻尼必须明显柔和于常态，防止落地时相机跟着点头");
         }
 
         [Test]
@@ -406,8 +444,8 @@ namespace DSH.Tests.EditMode
             SimConfig cfg = Config();
             Assert.Greater(cfg.CameraFovKickBoost, cfg.CameraFovKickStep,
                 "冲刺的加速感强于 Step 的短促位移");
-            Assert.Greater(cfg.CameraFovKickBoost, 1f, "小了看不出速度感");
-            Assert.Less(cfg.CameraFovKickBoost, 6f, "大了会晕、也会破坏构图");
+            Assert.Greater(cfg.CameraFovKickBoost, 0.8f, "保留轻微点火加速反馈");
+            Assert.LessOrEqual(cfg.CameraFovKickBoost, 2f, "EXVS2IB 实测 BD 缩放极克制，避免呼吸灯式变焦");
             Assert.Greater(cfg.CameraFovKickTime, 0f);
             Assert.Less(cfg.CameraFovKickTime, 0.2f, "冲击要跟得上，不能拖成慢变焦");
 

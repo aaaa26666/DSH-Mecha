@@ -82,6 +82,14 @@ namespace DSH.Presentation
         private float _fovKick;
 
         private float _riseOffset;      // Rise/Fall 垂直偏移的平滑值（落地时不会一帧归零）
+        private float _lateralLag;      // 横向 BD/Step 的弹性侧向滞后（米，相机右向为正）
+        private Vector3 _appliedLateralLag; // 上一帧实际叠加的侧向平移量（下帧开头扣除，避免回灌进 OrbitTowards）
+
+        // G2-6 打击/防御/受击震屏联动（只读模拟层计数，不回写 C1）
+        private int _prevPlayerHits;
+        private int _prevPlayerBlocks;
+        private FighterState _prevPlayerState;
+        private bool _combatCountersInitialized;
 
         /// <summary>当前是否正锁着某个目标（HUD/调试用）。</summary>
         public bool HasLockTarget { get; private set; }
@@ -115,19 +123,56 @@ namespace DSH.Presentation
         private void LateUpdate()
         {
             float dt = Time.deltaTime;
-            transform.position -= _appliedShake;
+            transform.position -= _appliedShake + _appliedLateralLag;
             _appliedShake = Vector3.zero;
+            _appliedLateralLag = Vector3.zero;
 
             // 先衰减震动，再摆相机 —— 顺序固定，不受脚本执行顺序影响
             if (shake != null) shake.Advance(dt);
 
             if (driver != null && driver.Ready)
             {
+                PollCombatShake(driver.Player);
                 // FOV 冲击与是否锁着目标无关：只要是 BD / Step 就该有加速感
                 UpdateFov(dt, driver.World.Config, driver.Player);
                 LateUpdateLocked(dt);
             }
             else FollowFallback(dt);
+        }
+
+        private void PollCombatShake(FighterSim player)
+        {
+            if (player == null) return;
+            if (!_combatCountersInitialized)
+            {
+                _prevPlayerHits = player.HitsLanded;
+                _prevPlayerBlocks = player.Blocks;
+                _prevPlayerState = player.State;
+                _combatCountersInitialized = true;
+                return;
+            }
+
+            if (shake != null)
+            {
+                if (player.HitsLanded > _prevPlayerHits)
+                {
+                    bool melee = player.Move != null && player.Move.Row.Type == MoveType.Melee;
+                    shake.Play(melee ? 3 : 1);
+                }
+                else if (player.Blocks > _prevPlayerBlocks)
+                {
+                    shake.Play(8);
+                }
+                else if ((player.State == FighterState.Hitstun || player.State == FighterState.Down)
+                         && _prevPlayerState != player.State)
+                {
+                    shake.Play(2);
+                }
+            }
+
+            _prevPlayerHits = player.HitsLanded;
+            _prevPlayerBlocks = player.Blocks;
+            _prevPlayerState = player.State;
         }
 
         /// <summary>
@@ -171,7 +216,8 @@ namespace DSH.Presentation
             FighterSim player = driver.Player;
             if (player == null) return;
 
-            Vec3 playerFoot = new Vec3(player.Position.X, player.Position.Y, player.Height);
+            Vec3 playerFoot = driver.InterpolatedFoot(0);
+            float playerFacing = driver.InterpolatedFacing(0);
 
             TargetLock lockState = driver.PlayerLock;
             FighterSim target = lockState != null && lockState.HasTarget
@@ -187,7 +233,7 @@ namespace DSH.Presentation
                 return;
             }
 
-            Vec3 targetFoot = new Vec3(target.Position.X, target.Position.Y, target.Height);
+            Vec3 targetFoot = driver.InterpolatedFoot(lockState.TargetIndex);
 
             // ⓪ **随驾驶员平移**（移植自同源项目 AuroraCircuit）：
             //    把"驾驶员胸口这一帧的位移"按 `CameraFocusTravelScale` 加到相机上。
@@ -225,7 +271,7 @@ namespace DSH.Presentation
             _riseOffset = CameraFeel.DampTowards(_riseOffset, rawOffset, dt, cfg.CameraRiseOffsetSmoothTime);
             float verticalOffset = _riseOffset;
 
-            LockCameraPlan plan = LockCameraSolver.Solve(playerFoot, player.Facing, targetFoot, verticalOffset, cfg);
+            LockCameraPlan plan = LockCameraSolver.Solve(playerFoot, playerFacing, targetFoot, verticalOffset, cfg);
             CurrentDistance = plan.Distance;
             CurrentLookAtWeight = plan.LookAtWeight;
 
@@ -251,12 +297,25 @@ namespace DSH.Presentation
             position = SimulationDriver.ToUnity(
                 LockCameraSolver.LimitStep(currentLogic, orbitLogic, cfg.LockCameraMaxStepPerFrame * (dt * 60f)));
 
-            // ⑤ 横移滚转（冲刺结束后延迟回正；上限按 Near/Far 插值，量级 ~1°）
+            // ⑤ 横移滚转（主玩法 0°；保留管线供演出扩展）+ 横向弹性滞后（EXVS2IB 实测 ±7% 屏幕偏置）
             UpdateRoll(dt, cfg, player, rigBlend);
 
-            // ⑥ 震动叠加 + 写回
+            // ⑥ 注视点 + 横向滞后叠加（下帧开头扣除避免回灌）+ 视线始终锚向 lookAt 防止目标出画
             Vector3 lookAt = OrbitLookAt(anchor, plannedPosition, position, SimulationDriver.ToUnity(plan.LookAt), dt, cfg);
-            Vector3 lookDirection = lookAt - position;
+            Vector3 baseDirection = lookAt - position;
+            Vector3 planarForward = Vector3.ProjectOnPlane(baseDirection, Vector3.up);
+            if (planarForward.sqrMagnitude > 1e-6f)
+            {
+                Vector3 planarRight = Vector3.Cross(Vector3.up, planarForward.normalized);
+                Vector3 velocity = new Vector3(player.Velocity.X, 0f, player.Velocity.Y);
+                float lateral = Vector3.Dot(velocity, planarRight);
+                float targetLag = CameraFeel.LateralLagTarget(lateral, cfg);
+                _lateralLag = CameraFeel.DampTowards(_lateralLag, targetLag, dt, cfg.CameraLateralLagSmoothTime);
+                _appliedLateralLag = planarRight * _lateralLag;
+            }
+
+            Vector3 finalPosition = position + _appliedLateralLag;
+            Vector3 lookDirection = lookAt - finalPosition;
             if (lookDirection.sqrMagnitude < 1e-8f) lookDirection = transform.forward; // 重合时别让 LookRotation 报零向量
             Quaternion rotation = Quaternion.LookRotation(lookDirection, Vector3.up);
 
@@ -265,7 +324,7 @@ namespace DSH.Presentation
 
             transform.rotation = rotation;
             _appliedShake = shake != null ? rotation * shake.LocalOffset : Vector3.zero;
-            transform.position = position + _appliedShake;
+            transform.position = finalPosition + _appliedShake;
         }
 
         /// <summary>
@@ -298,7 +357,7 @@ namespace DSH.Presentation
             Vec2 desRel = new Vec2(desired.x - anchor.x, desired.z - anchor.z);
             Vec2 planar = CameraFeel.OrbitStep(curRel, desRel, k, maxTurn);
 
-            float verticalTau = Mathf.Max(0.001f, cfg.CameraFollowDampingVertical);
+            float verticalTau = Mathf.Max(0.001f, CameraFeel.VerticalFollowDampingFor(player.State, cfg));
             float kv = 1f - Mathf.Exp(-dt / verticalTau);
             float y = Mathf.Lerp(current.y, desired.y, kv);
 
@@ -374,8 +433,9 @@ namespace DSH.Presentation
         /// <summary>无锁定：老规矩，站在机体背后（手感参数照旧，不套锁定构型）。</summary>
         private void FollowFallback(float dt)
         {
-            // 滚转归零走平滑，不硬置 0：硬置会让"丢锁 → 再锁"的瞬间跳 5°
+            // 滚转与侧向滞后归零走平滑，不硬置 0
             _roll = dt > 0f ? Mathf.MoveTowards(_roll, 0f, 90f * dt) : 0f;
+            _lateralLag = dt > 0f ? Mathf.MoveTowards(_lateralLag, 0f, 6f * dt) : 0f;
 
             _focusInitialized = false;
             _lookReach = 0f;
@@ -384,10 +444,10 @@ namespace DSH.Presentation
             Transform t = fallbackTarget;
             if (t == null && driver != null && driver.Player != null)
             {
-                FighterSim p = driver.Player;
-                Vector3 foot = new Vector3(p.Position.X, p.Height, p.Position.Y);
+                Vec3 logicFoot = driver.InterpolatedFoot(0);
+                Vector3 foot = SimulationDriver.ToUnity(logicFoot);
                 // 与 FighterView 同一套换算：yaw = 90° - facing，前向 = yaw 旋转后的 +Z
-                float yaw = FighterView.YawFromFacing(p.Facing);
+                float yaw = FighterView.YawFromFacing(driver.InterpolatedFacing(0));
                 Vector3 forward = Quaternion.Euler(0f, yaw, 0f) * Vector3.forward;
                 Vector3 desired = foot - forward * Mathf.Max(followDistance, 2.5f) + Vector3.up * followHeight;
                 transform.position = Vector3.SmoothDamp(transform.position, desired, ref _velocity, smoothTime);
