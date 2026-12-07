@@ -35,7 +35,7 @@ MonoBehaviour:
     Cooldown: 0
     BoostCost: 0
     BoostBurst: 0
-    LockTurn: 0
+    LockTurn: 1
   - Id: bs
     NameZh: "\u5149\u675F\u519B\u5200"
     Type: 1

@@ -1,3 +1,3 @@
 id,name_zh,type,startup,active,recovery,cancel_from,cancel_to,hitbox_from,hitbox_to,hitbox_reach,hitbox_radius,hitbox_height,damage,hitstop,stun,down,knockback,ammo,cooldown,boost_cost,boost_burst,lock_turn,notes
-br,光束步枪,ranged,8,3,12,11,bd;step,8,10,18.0,0.6,1.4,60,4,14,0,4.0,-1,0,0,0,0,"即时弹"
+br,光束步枪,ranged,8,3,12,11,bd;step,8,10,18.0,0.6,1.4,60,4,14,0,4.0,-1,0,0,0,1,"即时弹"
 bs,光束军刀,melee,10,4,18,14,bd;step;jump,10,13,2.5,0.8,1.2,90,6,20,0,9.0,-1,0,0,0,1,"格斗起手"

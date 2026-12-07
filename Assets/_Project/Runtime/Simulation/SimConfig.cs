@@ -206,6 +206,9 @@ namespace DSH.Simulation
         /// <summary>过热后的回气速率（槽/秒）。[待填]</summary>
         public float OverheatRecoverPerSecond = 20f;
 
+        /// <summary>防御（举盾）期间持续消耗气槽的速率（槽/秒）：25/s ≈ 满槽维持 4 秒至过热。</summary>
+        public float GuardDrainPerSecond = 25f;
+
         /// <summary>
         /// 后 BD 次数惩罚系数（第 n 次 ×(8/7)ⁿ 递增）。S5.2 锚点 8/7。
         ///
@@ -431,15 +434,30 @@ namespace DSH.Simulation
         /// <summary>
         /// 相机绕注视点**转动的角速度上限**（度/秒）。
         ///
-        /// 移植自同源项目 AuroraCircuit 的锁定分支（那边是 `150°/s`）：切目标、
-        /// 或者对手从身边绕到背后时，"远离目标"的方向会突然翻转 ——
-        /// 只用位置插值会让镜头甩过去，**角速度比线速度更容易让人晕**，所以单独卡一道。
-        /// 取 150 与那边一致：转 180° 需要 1.2 秒，够快但不会糊。
+        /// 22 m/s 全速横向 BD 在 6–10 m 中近距绕目标的角速度可达 126–210°/s；
+        /// 低于此值会把锁定目标甩出画面外。取 240°/s（与本家 SwitchDuration = 0.66s
+        /// 对应 180° 约 270°/s 同量级）：贴身横 BD 绝不丢目标，180° 切锁仍平滑约 0.75s。
         /// </summary>
-        public float CameraYawTurnDegreesPerSecond = 150f;
+        public float CameraYawTurnDegreesPerSecond = 240f;
 
         /// <summary>垂直跟随阻尼（秒）。本家 FollowDampingTimeVertical = 0.02：纵向比横向更快（不晃）。</summary>
         public float CameraFollowDampingVertical = CameraReference.FollowDampingVertical;
+
+        /// <summary>
+        /// 着地硬直期（`FighterState.Land`）的垂直跟随阻尼（秒）。
+        /// EXVS2IB 过热着地实测（`146–148s`）：角色在画面内自然下沉约 7%，但相机高度几乎不跟着点头，
+        /// 锁定目标稳钉在上中区。用更柔和的阻尼承接落地重量感，避免相机下砸。
+        /// </summary>
+        public float CameraLandingVerticalDamping = 0.14f;
+
+        /// <summary>
+        /// 横向 BD/Step 时的最大弹性侧向滞后量（米）。
+        /// 克制取 0.55m：既给横向 BD 提供轻微的画面内自机/目标反向错位，又不把目标推向屏幕边缘。
+        /// </summary>
+        public float CameraLateralLagMax = 0.55f;
+
+        /// <summary>横向弹性滞后的指数平滑时间常数（秒）：进入平滑、松手约 0.35–0.45s 回正。</summary>
+        public float CameraLateralLagSmoothTime = 0.16f;
 
         /// <summary>注视点水平阻尼（秒）。本家 TowardDampingTimeHorizontal = 0.1。</summary>
         public float CameraLookAtDampingHorizontal = CameraReference.TowardDampingHorizontal;
@@ -452,10 +470,9 @@ namespace DSH.Simulation
         /// 落地那一帧玩家高度从 0.35 掉到 0，**零延迟的注视点会跟着砸 0.31m**（按近战权重算），
         /// 而相机位置那边有 0.02s 阻尼 —— 两者不同步，观感就是"落地时画面猛地一顿"。
         ///
-        /// 取 **0.05s**：落地那 0.31m 分摊到 5 帧左右（约 0.6°/帧），是"视线缓缓压下来"。
-        /// 仍明显快于水平（0.1s），保住"纵向比横向跟得紧"这个本家性质。
+        /// 取 **0.07s**：落地视线更柔和，仍明显快于水平（0.1s），保住"纵向比横向跟得紧"的本家性质。
         /// </summary>
-        public float CameraLookAtDampingVertical = 0.05f;
+        public float CameraLookAtDampingVertical = 0.07f;
 
         /// <summary>档位响应：静止（本家 MoveSpeed = 3.0）。数值越大跟得越紧，与 SmoothDamp 时间互为倒数。</summary>
         public float CameraResponseIdle = CameraReference.ResponseIdle;
@@ -488,32 +505,24 @@ namespace DSH.Simulation
         /// <summary>
         /// 滚转上限（度）· **Near 构型**。
         ///
-        /// ⚠ 数值来自另一个同源项目的实测结论（`AuroraCircuit/web/mobility-fx.js`）：
-        ///   - **主玩法跟随镜头完全不滚**（`view.js` 里没有任何 `rotateZ`）
-        ///   - BD 的镜头反馈用的是 **FOV 冲击**（+1.4~3.6°），不是滚转
-        ///   - 只有 **Step** 才滚，上限 **0.011 rad ≈ 0.63°**（arcade 档；`steady` 档为 0，且那是默认档）
-        ///   - 演出镜头的 bank 上限被 `clamp(…, -3.5, 3.5)` 卡在 **±3.5°**
-        ///
-        /// 那边把滚动量级压在 1° 以内，而我们之前按本家 `ZRotate.MaxAngle = 10` 直接取 10° ——
-        /// **差一个数量级**。这就是"回正突兀"和"落地后还歪着走一段"反复出现的根因：
-        /// 滚 10° 之后无论怎么回正，过程都看得见。取 **1.2°**（≈ 那边的两倍，因为本项目 BD 速度 22 m/s 比那边快）。
+        /// 2026-12-07 EXVS2IB 完整实战录像（50 帧跑道/地平线逐帧核验）确认：
+        /// **主玩法战斗中相机地平线严格保持 0° 不滚转**（连空中翻滚与全速横向 BD 亦然），
+        /// 动感全部由机身 20–30° 侧倾姿态、尾流与横向滞后承担。此处归零，保留管线供演出复用。
         /// </summary>
-        public float CameraRollMaxDegreesNear = 1.2f;
+        public float CameraRollMaxDegreesNear = 0f;
 
-        /// <summary>滚转上限（度）· **Far 构型**：按同源项目的比例再压一半。</summary>
-        public float CameraRollMaxDegreesFar = 0.6f;
+        /// <summary>滚转上限（度）· **Far 构型**：主玩法同样保持 0° 水平。</summary>
+        public float CameraRollMaxDegreesFar = 0f;
 
         /// <summary>
-        /// BD 起手的 **FOV 冲击**（度）：冲刺的"加速感"用镜头视角变化表达，而不是用滚转。
-        ///
-        /// 同源项目的实现是 `fov += 1.4 + 1.5 × exp(-(t−2)/5)`（基础 FOV 46，即 +3~+7.8%）：
-        /// 起手瞬间最大、随后衰减到一个较小的持续值，松手后按时间常数 1/22 ≈ 0.045s 回落。
-        /// 这里取 2.5°（基础 65，约 +3.8%），同样带起手冲击衰减。
+        /// BD 起手的 **FOV 冲击**（度）：冲刺的"加速感"用极克制的点火脉冲表达。
+        /// EXVS2IB 光流实测 BD 期间画面缩放仅 `p50=0.4%/s, p95=1.9%/s`，故从 2.5° 压至 1.2°（约 +1.8%），
+        /// 避免反复 BD 出现呼吸灯式缩放。
         /// </summary>
-        public float CameraFovKickBoost = 2.5f;
+        public float CameraFovKickBoost = 1.2f;
 
-        /// <summary>Step 的 FOV 冲击（度）：比 BD 小，Step 是短促位移不是持续加速。</summary>
-        public float CameraFovKickStep = 1.2f;
+        /// <summary>Step 的 FOV 冲击（度）：短促位移，按比例同步压至 0.6°。</summary>
+        public float CameraFovKickStep = 0.6f;
 
         /// <summary>FOV 冲击的**上升**时间常数（秒）。同源项目用 1/22 ≈ 0.045s，跟上要快。</summary>
         public float CameraFovKickTime = 0.045f;
