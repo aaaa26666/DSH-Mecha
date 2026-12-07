@@ -68,6 +68,18 @@ namespace DSH.Simulation
         /// <summary>本次 BD 的**位移方向**（世界弧度）。起手时取摇杆方向，之后按 60°/帧收向新摇杆方向。</summary>
         private float _dashFacing;
 
+        /// <summary>
+        /// 本次 BD 的**方向基准轴**：起手那一刻的瞄准轴，BD 期间不再刷新。
+        ///
+        /// 为什么必须冻结：摇杆方向是"相对瞄准轴"算的，而瞄准轴是"从自己指向目标"。贴近敌机时
+        /// 这两件事会互相喂 —— 你一帧飞 0.367m，在 0.6m 距离上等于把目标方向转过去 30°/帧，
+        /// `_dashFacing` 于是每帧打满 60° 转向去追一个自己撑起来的目标，最后变成
+        /// **绕着敌机快速公转**（实测 60 帧绕 51 rad ≈ 8 圈，现象就是"贴脸 BD 在转圈"）。
+        /// 冻结成"起手时的轴"之后，推前就是朝那一刻的目标方向一路飞过去（贴着敌机掠过），
+        /// BD 中途推左右仍按这个固定轴转向（BDC 变向照旧）。
+        /// </summary>
+        private float _dashReferenceAxis;
+
         /// <summary>本次 BD 的量化方向（8 向）。用于判断"方向变了没有"（变向再喷）与后向惩罚。</summary>
         private StepDir _dashDir;
 
@@ -90,6 +102,13 @@ namespace DSH.Simulation
         public float VerticalSpeed { get; private set; }
         public FighterState State { get; private set; } = FighterState.Idle;
         public int StateFrame { get; private set; }
+        public int HitsLanded { get; internal set; }
+        public int DamageDealt { get; internal set; }
+        public int Blocks { get; internal set; }
+        public int ConsecutiveDodges { get; internal set; }
+        public int HitToBoostCancels { get; private set; }
+        public int HitToStepCancels { get; private set; }
+
         public int HitstopFrames { get; private set; }
         public int HitstunFrames { get; private set; }
         public int DownFrames { get; private set; }
@@ -261,10 +280,6 @@ namespace DSH.Simulation
 
         private void TickGroundedFree(Intent intent)
         {
-            // 锁定期间机体始终朝瞄准轴收。**没输入也要收** ——
-            // 只在移动时收的话，站着不动就会背对对手站着（观感是"锁定没生效"）。
-            if (_hasLockTarget && _cfg.LockHoldsFacing) FaceTowardsLock();
-
             if (TryStartAction(intent)) return;
 
             // 防御是"按住维持"的动作：按下那一帧由 TryStartAction 进 Guard，之后靠 Held 续着。
@@ -277,8 +292,14 @@ namespace DSH.Simulation
 
             if (intent.HasDirection)
             {
-                if (!(_hasLockTarget && _cfg.LockHoldsFacing))
-                    FaceTowards(intent.Stick, _cfg.WalkTurnDegreesPerFrame);
+                // 锁定时的"面朝对手"**只在有方向输入时**生效（出招另有 `lock_turn` 瞬转）。
+                //
+                // 静止时不再主动收向瞄准轴 —— 因为落地之后机身往往还停在落地那一刻的朝向
+                // （BD 穿过对手、侧移落地都是），若这时自动拧回去，玩家看到的是
+                // **"一落地视角就被强行锁到敌人身上"**：转身会连带把锁定相机的构图拽过去
+                // （相机构型要用 `playerFacing`）。朝向该不该变，交给玩家的摇杆决定。
+                if (_hasLockTarget && _cfg.LockHoldsFacing) FaceTowardsLock();
+                else FaceTowards(intent.Stick, _cfg.WalkTurnDegreesPerFrame);
 
                 SetVelocity(WorldDirection(intent.Stick) * _cfg.WalkSpeed);
                 State = FighterState.Walk;
@@ -309,11 +330,13 @@ namespace DSH.Simulation
                 UpdateBoostDash(intent);
 
                 // BD 中按跳 = 直接转成上升（"空中任何时候按跳都能续飞"）。
-                // 水平速度必须清零：Jump 态没人再改 Velocity，留着 BD 的 22 m/s 会一直横着飘。
+                // **横向速度保留**（`AirBoostDashInheritScale`，默认全继承）：BD→跳 的位移延续是基本功，
+                // 清零会变成"原地拔高"，玩家按出来的是"喷着喷着忽然钉住往上蹿"。
+                // 带过去的速度由 `DampAirInertia` 在 Jump / Fall 里逐帧衰减，不会变成无限滑翔。
                 // `_boostDashEndedAt` 照记，BD 后 12F 不能 Step 的硬直不因为跳一下就免掉。
                 if (intent.PressedAny(InputButtons.Jump) && TryAirJump())
                 {
-                    SetVelocity(Vec2.Zero);
+                    SetVelocity(Velocity * _cfg.AirBoostDashInheritScale);
                     _boostDashEndedAt = ElapsedFrames;
                     return;
                 }
@@ -362,6 +385,34 @@ namespace DSH.Simulation
 
             if (State == FighterState.Jump && !(VerticalSpeed > 0f))
                 State = FighterState.Fall;
+
+            // 空中水平惯性衰减：BD 取消成跳时带过来的横向速度逐帧递减（见 `DampAirInertia`）
+            if (State == FighterState.Jump || State == FighterState.Fall) DampAirInertia();
+        }
+
+        /// <summary>
+        /// 空中水平惯性衰减。
+        ///
+        /// 为什么必须有这一步：BD 取消成跳之后，Jump 态里没有任何代码改 `Velocity`，
+        /// 于是那 22 m/s 会一直带着走 —— 表现是"空中滑翔机"，等价于把一次 BD 变成了无限位移。
+        /// 反过来，直接清零也不行：那是"原地拔高"，BD 的冲量白给了。
+        ///
+        /// 所以取中间：**速度留着，按 `AirInertiaDeceleration` 线性衰减到 0**。
+        /// 22 m/s ÷ 20 m/s² ≈ 1.1 秒滑完 —— 这就是"BD→跳"那一段飞出去的手感来源。
+        /// </summary>
+        private void DampAirInertia()
+        {
+            float speed = Velocity.Length;
+            if (speed <= SimConfig.Epsilon) return;
+
+            float next = speed - MechMath.PerFrame(_cfg.AirInertiaDeceleration);
+            if (next <= SimConfig.Epsilon)
+            {
+                SetVelocity(Vec2.Zero);
+                return;
+            }
+
+            SetVelocity(Velocity * (next / speed)); // 只缩长度，不改方向
         }
 
         /// <summary>
@@ -374,17 +425,20 @@ namespace DSH.Simulation
         /// </summary>
         private void UpdateBoostDash(Intent intent)
         {
-            Boost.DrainPerSecond(_cfg.BoostHoldDrainPerSecond); // 按住就持续喷射，气槽持续下降
+            // 巡航消耗按本机 Cost 分档；**起手前 12 帧不收费**（本家 `BD_MIN`），
+            // 否则"起手 + 按住"会比本家的 4.3 秒提前过热。
+            if (StateFrame >= _cfg.BoostDashMinFrames)
+                Boost.DrainPerSecond(Boost.BoostDashSustainPerSecond);
 
             if (intent.HasDirection)
             {
-                Vec2 dir = WorldDirection(intent.Stick);
+                Vec2 dir = DashSpaceDirection(intent.Stick);
                 float worldAngle = MechMath.Atan2(dir.Y, dir.X);
                 _dashFacing = MechMath.TurnTowards(
                     _dashFacing, worldAngle, MechMath.DegreesToRadians(_cfg.BoostTurnDegreesPerFrame));
 
                 FaceForMovement(intent.Stick, _cfg.BoostTurnDegreesPerFrame);
-                _dashDir = BoostDashQuantizer.Quantize(intent.Stick, ReferenceAxis, out _, out _);
+                _dashDir = BoostDashQuantizer.Quantize(intent.Stick, _dashReferenceAxis, out _, out _);
             }
 
             _dashGroup = BoostDashQuantizer.ResolveGroup(Grounded, true, intent.HasDirection, _dashDir);
@@ -458,7 +512,14 @@ namespace DSH.Simulation
         /// </summary>
         private bool IsBoostDashOver(Intent intent)
         {
+            // 气喷光必须立刻停（推力熄灭不是"还能再撑一下"）
             if (Boost.Overheated) return true;
+
+            // 起手段：短按（点喷）也要把这一段走完。
+            // 没有它的话点一下 Boost 会直接跳进收尾段，一次 BD 只走 3.2m（"喷了一下没动"）。
+            // 标定 `dash_start` = 10f @30fps = 0.333s → 本项 20F。
+            if (StateFrame < _cfg.BoostDashStartFrames) return false;
+
             return !intent.HeldAny(InputButtons.Boost);
         }
 
@@ -568,7 +629,11 @@ namespace DSH.Simulation
             if (StateFrame >= moving) SetVelocity(Vec2.Zero);
 
             // 取消路线查表：Step → BD（0.0）/ 射击·格斗·跳跃·防御（位移段过半）
-            if (TryCancelFrom(FighterState.Step, intent)) return;
+            if (TryCancelFrom(FighterState.Step, intent))
+            {
+                Invulnerable = false;
+                return;
+            }
 
             if (StateFrame + 1 >= total)
             {
@@ -592,7 +657,13 @@ namespace DSH.Simulation
             }
 
             // 取消路线（G2-3 要验的两条：BD 取消 / Step 取消；顺带 Jump 与 Guard）
-            if (Move.CancelWindowOpen && TryCancel(intent)) return;
+            MoveRuntime attack = Move;
+            if (attack.CancelWindowOpen && TryCancel(intent))
+            {
+                if (attack.LandedHit && State == FighterState.BoostDash) HitToBoostCancels++;
+                if (attack.LandedHit && State == FighterState.Step) HitToStepCancels++;
+                return;
+            }
 
             Move.Advance();
 
@@ -774,13 +845,21 @@ namespace DSH.Simulation
             // 已经在喷的时候（BD→BD 变向）：必须是变向请求、必须给了方向、且方向确实变了。
             // 第三条是关键 —— 按住 Boost 期间输入层会每帧报 Pressed，
             // 不拦就是每帧重扣一次起手成本，气槽 6 帧见底（现象："冲一下就没了"）。
-            if (State == FighterState.BoostDash)
+            bool alreadyDashing = State == FighterState.BoostDash;
+            if (alreadyDashing)
             {
                 if (!redirect || !hasDir) return false;
             }
 
-            StepDir dir = BoostDashQuantizer.Quantize(stick, ReferenceAxis, out float worldAngle, out _);
-            if (State == FighterState.BoostDash && dir == _dashDir) return false;
+            // 方向基准：**还在喷**就沿用本次 BD 冻结的轴，**新起手**才取当前瞄准轴。
+            //
+            // 这一行不能写成无条件 `_dashReferenceAxis = ReferenceAxis`：按住 Boost 时每帧都会
+            // 重新走到这里（然后被下面的"方向没变"拦掉），无条件刷新就等于把冻结的轴又变回实时的，
+            // 贴脸 BD 会立刻退回自转（实测 60 帧绕 51 rad）。
+            float axis = alreadyDashing ? _dashReferenceAxis : ReferenceAxis;
+
+            StepDir dir = BoostDashQuantizer.Quantize(stick, axis, out float worldAngle, out _);
+            if (alreadyDashing && dir == _dashDir) return false;
 
             bool backward = BoostDashQuantizer.IsBackward(dir);
             float cost = Boost.BoostDashCost;
@@ -789,6 +868,7 @@ namespace DSH.Simulation
 
             _backDashStreak = backward ? _backDashStreak + 1 : 0;
 
+            _dashReferenceAxis = axis; // 通过全部检查后才落定：新起手 = 当前轴，变向 = 沿用本次 BD 的轴
             _dashDir = dir;
             // 位移方向：有摇杆取摇杆方向，没有就沿当前朝向直冲（本家「未输入方向时朝当前面向冲刺」）
             _dashFacing = hasDir ? worldAngle : Facing;
@@ -796,8 +876,10 @@ namespace DSH.Simulation
 
             if (hasDir) FaceForMovement(stick, _cfg.BoostTurnDegreesPerFrame);
 
-            // 离地：本家地面 BD 会带一点高度提升（地走机除外，本项目不做地走机）
-            VerticalSpeed = _cfg.BoostDashLiftSpeed;
+            // 离地：地面 BD 起手抬到悬浮高度（本家地面 BD 会浮起来）；
+            // 空中 BD **保持发起那一刻的高度** —— 不能因为起手把机体往下拽。
+            if (Grounded) Height = _cfg.BoostDashHoverHeight;
+            VerticalSpeed = 0f; // BD 期间垂直方向不积分（见 Integrate），起手先把下落速度清掉
 
             State = FighterState.BoostDash;
             StateFrame = 0;
@@ -835,12 +917,19 @@ namespace DSH.Simulation
         }
 
         /// <summary>
-        /// 起跳。阶段 2 不做二段跳 / 空中跳：不在地面就不起跳。
-        /// （同名 bug 的另一半：输入层若把"按住跳跃"报成每帧按下，无此保护就会无限上升。）
+        /// 起跳。不在地面就不起跳（空中续跳走 `TryAirJump`）。
+        ///
+        /// 起跳先扣一次 `JumpCost`（本家 4）：余额不足按剩余扣（"有气就能跳"），扣光即过热。
+        /// 之后的长按爬升由 `JumpHoldDrainPerSecond` 消耗剩下的部分 ——
+        /// 那个速率是从 `(满槽 − 4) ÷ 2.5 秒` 反推的，所以两段加起来正好 2.5 秒过热。
         /// </summary>
         private bool TryBeginJump()
         {
             if (!Grounded) return false;
+
+            float cost = Boost.Current < _cfg.JumpCost ? Boost.Current : _cfg.JumpCost;
+            if (!Boost.TrySpend(cost)) return false;
+
             VerticalSpeed = _cfg.JumpSpeed;
             State = FighterState.Jump;
             StateFrame = 0;
@@ -898,6 +987,13 @@ namespace DSH.Simulation
         // 受击入口（判定系统 / AI 调用；判定系统本身不在本增量）
         // =====================================================================
 
+        internal void ReceiveAttack(MoveRow row, Vec2 direction)
+        {
+            if (row.Down > 0) ApplyDown(row.Down);
+            else if (row.Stun > 0) ApplyHitstun(row.Stun);
+            if (row.Down > 0 || row.Stun > 0) SetVelocity(direction * row.Knockback);
+        }
+
         /// <summary>命中停顿。双方各调用一次，帧数取招式的 hitstop。</summary>
         public void ApplyHitstop(int frames) => HitstopFrames = frames < 0 ? 0 : frames;
 
@@ -933,19 +1029,32 @@ namespace DSH.Simulation
         {
             Position = Position + Velocity * MechMath.SecondsPerFrame;
 
-            // Jump / Fall 吃全重力；BD 期间用较轻的重力（要"飘"起来）；其它状态贴地时不垂直积分
-            // —— 否则地面动作的第一帧就会被算成"落地"。
             bool falling = State == FighterState.Jump || State == FighterState.Fall;
             bool dashing = State == FighterState.BoostDash;
             bool dashEnd = State == FighterState.DashEnd;
 
-            if (!falling && !dashing && !dashEnd &&
+            // BD = 持续推进：**垂直方向不积分**，高度锁死在发起那一刻。
+            //
+            // 为什么不做"轻重力 + 起手初速"（上一版的做法，gravityScale 0.6）：
+            // 那样空中 BD 会一边喷一边缓慢掉高度，玩家看到的是"喷了但没托住"。
+            // 喷射悬浮的语义就是"推力抵消重力"，抵消不彻底就是没抵消。
+            // 想要"边喷边掉"应该是另一个状态（例如过热后推力熄灭），不该用系数硬拧。
+            if (dashing)
+            {
+                VerticalSpeed = 0f;
+                if (Height < _cfg.BoostDashHoverHeight) Height = _cfg.BoostDashHoverHeight; // 贴地喷 → 顶到悬浮高度
+                if (Height > _cfg.CeilingHeight) Height = _cfg.CeilingHeight;
+                return;
+            }
+
+            // Jump / Fall / DashEnd 吃全重力；其它状态贴地时不垂直积分
+            // —— 否则地面动作的第一帧就会被算成"落地"。
+            if (!falling && !dashEnd &&
                 Height <= SimConfig.Epsilon && VerticalSpeed <= SimConfig.Epsilon)
                 return;
 
             Height += VerticalSpeed * MechMath.SecondsPerFrame;
-            float gravityScale = dashing ? _cfg.BoostDashGravityScale : 1f;
-            VerticalSpeed -= MechMath.PerFrame(_cfg.Gravity) * gravityScale;
+            VerticalSpeed -= MechMath.PerFrame(_cfg.Gravity);
 
             if (Height >= _cfg.CeilingHeight)
             {
@@ -953,18 +1062,12 @@ namespace DSH.Simulation
                 if (VerticalSpeed > 0f) VerticalSpeed = 0f;
             }
 
-            // BD 期间低空悬停：按住就是持续喷射，不能掉回地面变成"贴地蹭"
-            if (dashing && Height < _cfg.BoostDashHoverHeight)
-            {
-                Height = _cfg.BoostDashHoverHeight;
-                if (VerticalSpeed < 0f) VerticalSpeed = 0f;
-            }
-
             if (Height <= 0f)
             {
                 Height = 0f;
+                VerticalSpeed = 0f; // 滑行可以继续，触地后的下落速度必须同步归零。
                 // DashEnd 自己接管落地（滑行段走完才进着地硬直），否则滑行会被落地事件当场打断
-                if (!dashing && !dashEnd) OnLanded();
+                if (!dashEnd) OnLanded();
             }
         }
 
@@ -997,6 +1100,17 @@ namespace DSH.Simulation
         }
 
         /// <summary>
+        /// BD 期间的方向基准：用**起手时冻结的轴**（`_dashReferenceAxis`），不追实时瞄准轴。
+        /// 追实时轴会形成正反馈环 —— 详见 `_dashReferenceAxis` 的注释。
+        /// </summary>
+        private Vec2 DashSpaceDirection(Vec2 stick)
+        {
+            Vec2 forward = Vec2.FromAngle(_dashReferenceAxis);
+            Vec2 right = new Vec2(forward.Y, -forward.X);
+            return (forward * stick.Y + right * stick.X).Normalized;
+        }
+
+        /// <summary>
         /// 移动/冲刺时的转身。两套朝向逻辑在这里汇合，避免"锁定一套、移动一套"互相打架：
         ///   - 锁定期（且 `LockHoldsFacing`）：机体始终向瞄准轴收，**不随移动转身**；
         ///   - 无锁定/关掉该开关：老规矩，朝移动方向转。
@@ -1017,6 +1131,18 @@ namespace DSH.Simulation
         {
             Facing = MechMath.TurnTowards(
                 Facing, _lockFacing, MechMath.DegreesToRadians(_cfg.LockFacingTurnDegreesPerFrame));
+        }
+
+        /// <summary>
+        /// AI 用：把朝向收向锁定目标。
+        ///
+        /// 玩家侧**不走**这条 —— 玩家只在有方向输入或出招时转身（见 `TickGroundedFree`），
+        /// 否则落地后会自己拧向敌人，观感就是"视角被强行锁到对手身上"。
+        /// AI 没有摇杆，所以要一个显式入口，否则靶机会背对玩家开枪（侧移一步就打不中）。
+        /// </summary>
+        public void AimAtLock()
+        {
+            if (_hasLockTarget) FaceTowardsLock();
         }
 
         private void FaceTowards(Vec2 stick, float degreesPerFrame)
@@ -1045,8 +1171,14 @@ namespace DSH.Simulation
             return same && inWindow;
         }
 
-        public void PlaceAt(Vec2 position, float height, float facing)
-        {
+        /// <summary>
+        /// 只平移位置（机体互斥用，见 `SimWorld.SeparateOverlaps`）。
+        /// **刻意不清速度、不动朝向、不改状态** —— 推挤表达的是"两台实体站不进同一个点"，
+        /// 不是"被撞飞"。用 `PlaceAt` 会顺手把速度清零，那会让贴着对手走路的人每帧被刹停。
+        /// </summary>
+        internal void NudgePosition(Vec2 delta) => Position += delta;
+
+        public void PlaceAt(Vec2 position, float height, float facing)        {
             Position = position;
             Height = height < 0f ? 0f : height;
             Facing = facing;
@@ -1112,6 +1244,7 @@ namespace DSH.Simulation
             _landStunFrames = 0;
             _backDashStreak = 0;
             _dashFacing = facing;
+            _dashReferenceAxis = facing;
             _dashDir = StepDir.Forward;
             _dashGroup = DashGroup.Ground;
         }
@@ -1139,6 +1272,13 @@ namespace DSH.Simulation
             h = SimHash.MixFloat(h, VerticalSpeed);
             h = SimHash.MixFloat(h, Boost.Current);
             h = SimHash.Mix(h, Boost.Overheated ? 1 : 0);
+            h = SimHash.Mix(h, HitsLanded);
+            h = SimHash.Mix(h, DamageDealt);
+            h = SimHash.Mix(h, Blocks);
+            h = SimHash.Mix(h, ConsecutiveDodges);
+            h = SimHash.Mix(h, HitToBoostCancels);
+            h = SimHash.Mix(h, HitToStepCancels);
+            if (Move != null) h = Move.HashContacts(h);
             h = SimHash.Mix(h, Move == null ? -1 : Move.Frame);
 
             // BD 的方向量也要进哈希：位移沿 `_dashFacing` 而不是 `Facing`，
@@ -1146,6 +1286,7 @@ namespace DSH.Simulation
             h = SimHash.Mix(h, (int)_dashDir);
             h = SimHash.Mix(h, (int)_dashGroup);
             h = SimHash.MixFloat(h, _dashFacing);
+            h = SimHash.MixFloat(h, _dashReferenceAxis);
             h = SimHash.Mix(h, _backDashStreak);
 
             // 锁定参考也进哈希：否则"锁定改了朝向 → 位置变了"的双跑对拍会对不上（G2-1）

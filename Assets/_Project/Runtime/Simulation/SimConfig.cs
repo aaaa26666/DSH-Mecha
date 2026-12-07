@@ -45,36 +45,49 @@ namespace DSH.Simulation
         public float JumpHoldSpeed = 10f;
 
         /// <summary>
-        /// 空中蹬踏（空中跳）一次的气槽成本。**只要气槽有余量，空中任何时刻按跳都能再抬一次**
-        /// （`PROCESS.md` §10 v2.5），
-        /// 所以限流完全落在这条成本上 —— 数值太小就是"免费无限飞"，太大就是"按了跟没按一样"。
-        /// 参考量级：一次 BD = 满槽 ÷ 6 ≈ 16.7，长按 2.5 秒烧空全槽。初值取 8（满槽约 12 次）。
-        /// [待填] —— 属手感项，上机连点几次再定。
+        /// 空中蹬踏（空中跳）一次的气槽成本。**只要气槽有余量，空中任何时刻按跳都能再抬一次**。
+        ///
+        /// 本家复刻值 **4.8**（= `INERTIA_JUMP_COST`）：地面起跳扣 4，空中续跳扣 4.8
+        /// —— 续跳略贵，因为它是"抵消当前下坠 + 再抬一次"，不是从零起跳。
+        /// 这个数决定"空中能蹬几次"：约 100 ÷ 4.8 ≈ 20 次，实际受长按爬升的巡航消耗先截断。
         /// </summary>
-        public float AirJumpCost = 8f;
+        public float AirJumpCost = 4.8f;
 
         public float Gravity = 45f;
+
+        /// <summary>
+        /// 空中水平惯性衰减（m/s²）：BD 取消成跳时把 BD 的横向速度带进 `Jump` / `Fall`，
+        /// 之后每帧按这个减速度衰减到 0。
+        ///
+        /// 取 20：BD 的 22 m/s 约 **1.1 秒**滑完 —— 这一段"飞出去"就是 BD→跳 的手感来源。
+        /// 取太大会变成"原地拔高"（清零），取太小会变成"空中滑翔机"（一次 BD = 无限位移）。
+        /// [待填] 属手感项。
+        /// </summary>
+        public float AirInertiaDeceleration = 20f;
+
+        /// <summary>
+        /// BD 取消成跳时继承的横向速度比例（1 = 全继承，0 = 清零）。
+        /// 本家 BD→跳 是把冲量留着的，所以默认全继承；这里留参数只是为了"某个机体冲量小一点"这类特例。
+        /// </summary>
+        public float AirBoostDashInheritScale = 1f;
 
         /// <summary>BD 转向率（度/帧）。S5.2 锚点：60°/帧，180° 掉头 3 帧。</summary>
         public float BoostTurnDegreesPerFrame = 60f;
 
         /// <summary>
-        /// BD 起手的垂直初速（m/s）：地面 BD 会**离地**滑行一小段（本家除地走机外都这样）。
-        /// 这样"着地硬直"才有真实来源 —— 它来自落地事件，而不是 BD 结束时硬加。[待填]
-        /// </summary>
-        public float BoostDashLiftSpeed = 5f;
-
-        /// <summary>
-        /// BD 期间的重力系数。小于 1 才能"飘"得起来；取 1 会立刻掉回地面、
-        /// 变成贴地蹭（观感上就是没有离地）。[待填]
-        /// </summary>
-        public float BoostDashGravityScale = 0.6f;
-
-        /// <summary>
-        /// BD 期间的悬停高度（米）：按住就持续喷射，所以不能掉回地面变成"贴地蹭"。
-        /// 低于这个高度就顶住，看起来是低空悬浮推进。[待填]
+        /// BD 期间的**悬浮高度**（米）。两个作用：
+        ///   ① 地面 BD 起手时把机体抬到这里（本家地面 BD 会离地，地走机除外，本项目不做地走机）；
+        ///   ② 空中 BD 期间若高度低于它（贴地喷），顶在这里，不至于"贴地蹭"。
+        ///
+        /// 空中 BD **保持发起那一刻的高度**：BD 期间垂直方向不做积分（见 `FighterSim.Integrate`），
+        /// 所以从 30m 起手就停在 30m，不会一边喷一边往下掉。[待填]
         /// </summary>
         public float BoostDashHoverHeight = 0.35f;
+
+        // 注：这里**故意没有**"BD 期间重力系数 / 起手垂直初速"两个参数（2026-12-06 删除）。
+        // 上一版用 gravityScale = 0.6 让 BD "飘着落"，结果是空中 BD 一边喷一边掉高度，
+        // 观感上像"喷了个寂寞"。现在是硬规则：**BD 期间垂直速度为 0、高度不变**，
+        // 没有可调的余地 —— 想要"边喷边掉"要用另一个状态去做，不要把这个系数加回来。
 
         // ===== BD 速度曲线（本机标定确认，见 项目私有标定文档（不入库） §6）=====
         //
@@ -94,13 +107,27 @@ namespace DSH.Simulation
         public float BoostDashBaseSpeedRatio = 4f / 6f;
 
         /// <summary>
+        /// BD **起手段**的帧数：这段时间里松手也**不会立刻结束**。
+        ///
+        /// 为什么要它：没有起手段时，点一下 Boost（一帧就松）会直接跳进收尾段，
+        /// 一次 BD 只走 **3.2m** —— 玩家感受就是"喷了一下没动"。
+        /// 标定数据里 `dash_start` 是 **10f @30fps = 0.333s**，换算到本项目 60Hz 就是 **20F**。
+        /// 这一段是"喷出去"的主体，不能省。
+        /// </summary>
+        public int BoostDashStartFrames = 20;
+
+        /// <summary>
         /// BD 收尾滑行段（`FighterState.DashEnd`）的帧数。
-        /// 本家 `dash_end` 实测 **0.8s = 24F**（项目私有标定文档（不入库） §3，动画资源直读）。
+        /// 标定 `dash_end` = **24f @30fps = 0.8s**；本项目 60Hz → **48F**。
+        ///
+        /// ⚠ 这里曾经写成 24：把 30fps 的 24 帧直接当成 60fps 的 24 帧用了，
+        /// 收尾段只有 0.4 秒（少一半），是"BD 距离太短"的第二个来源。
+        /// **帧数在不同帧率之间不能直接抄，必须按秒换算。**
         /// 这一段里水平速度从 `BoostDashBaseSpeedRatio × BoostSpeed` 线性衰减到 0，
         /// **能被再喷 BD / 接射击格斗取消**，但前 `BoostDashNoStepFrames` 帧不能 Step。
         /// 设为 0 = 关闭收尾段（松手即回 Idle/Fall，回到旧行为）。
         /// </summary>
-        public int BoostDashEndFrames = 24;
+        public int BoostDashEndFrames = 48;
 
         /// <summary>行走转向率（度/帧）。[待填]</summary>
         public float WalkTurnDegreesPerFrame = 24f;
@@ -124,15 +151,57 @@ namespace DSH.Simulation
         /// <summary>觉醒持续帧数（阶段 3 接觉醒槽后再定）。[待填]</summary>
         public int AwakenFrames = 480;
 
-        // ===== 气槽（S6：100 制）=====
-        /// <summary>满槽量纲。S5.2：100 制，便于按比例表达"几次 BD"。</summary>
+        // ===== 气槽（S6：100 制，按本家复刻规格）=====
+        /// <summary>满槽量纲。百分比制 0–100，便于按比例表达"几次 BD"。</summary>
         public float MaxBoost = 100f;
 
-        /// <summary>按住 BD 的消耗速率（槽/秒）。S5.2：按住至过热 ≈4.3 秒（258F），100 ÷ 4.3 ≈ 23.3。</summary>
-        public float BoostHoldDrainPerSecond = 23.3f;
+        /// <summary>
+        /// BD 起跳的**固定成本**（点按那一刻先扣）。
+        /// 本家：起跳先扣 4，然后按住的部分走 `JumpHoldDrainPerSecond` 消耗剩下的 96。
+        /// 余额不足时按剩余扣（"有气就能跳"），扣光即过热。
+        /// </summary>
+        public float JumpCost = 4f;
 
-        /// <summary>长按跳跃的消耗速率（槽/秒）。S5.2：≈2.5 秒（150F）至过热，100 ÷ 2.5 = 40。</summary>
-        public float JumpHoldDrainPerSecond = 40f;
+        /// <summary>
+        /// BD 巡航的**总时长**（秒）：按住到过热 ≈4.3 秒。全机共通，不是每机的参数。
+        /// 实际速率由 `BoostSustainPerSecond` 从"扣除起手成本后剩下的量 ÷ 剩余时长"反推 ——
+        /// 所以不同 Cost 的机体按住总时长一致，但每秒速率不同（起手成本大的机体巡航稍快）。
+        /// </summary>
+        public float BoostSustainTotalSeconds = 4.3f;
+
+        /// <summary>
+        /// BD 起手后**不收巡航费**的帧数。本家 12F。
+        /// 从 4.3 秒的总时长里要扣掉这一段，否则实际按住时长会短于 4.3 秒。
+        /// </summary>
+        public int BoostDashMinFrames = 12;
+
+        /// <summary>
+        /// 长按跳跃的**总时长**（秒）：≈2.5 秒至过热，全机共通。
+        /// 速率由 `JumpHoldDrainPerSecond` 从（满槽 − 起跳成本）÷ 总时长反推。
+        /// </summary>
+        public float JumpHoldTotalSeconds = 2.5f;
+
+        /// <summary>
+        /// 长按跳跃的消耗速率（槽/秒）= (满槽 − 起跳成本) ÷ 2.5 秒 = **38.4**。
+        /// 起跳已经先扣了 `JumpCost`，所以这里只用剩下的部分算速率 ——
+        /// 否则"起跳 4 + 按住 2.5 秒"会比本家提前过热。
+        /// </summary>
+        public float JumpHoldDrainPerSecond => (MaxBoost - JumpCost) / MechMath.Max(0.01f, JumpHoldTotalSeconds);
+
+        /// <summary>
+        /// 按住 BD 的巡航速率（槽/秒），**按机体 Cost 分档**：
+        /// `(满槽 − 该机 BD 起手成本) ÷ (4.3×60 − 12 帧)`，再换算成每秒。
+        ///   Cost 2000：起手 16.67 → **20.3/s**
+        ///   Cost 3000：起手 12.50 → **21.3/s**
+        /// 统一取 23.3 是错的：那是"满槽 ÷ 4.3"，没扣起手成本、也没扣不收费的 12 帧。
+        /// </summary>
+        public float BoostSustainPerSecond(int characterMilliCost)
+        {
+            float bdCost = BaseBoostDashCost(characterMilliCost);
+            float frames = BoostSustainTotalSeconds * MechMath.LogicFrameRate - BoostDashMinFrames;
+            if (frames <= 1f) return 0f;
+            return (MaxBoost - bdCost) / frames * MechMath.LogicFrameRate;
+        }
 
         /// <summary>过热后的回气速率（槽/秒）。[待填]</summary>
         public float OverheatRecoverPerSecond = 20f;
@@ -152,19 +221,25 @@ namespace DSH.Simulation
         /// <summary>Step 消耗相对 BD 的倍率。S5.2：Step ≈ BD × 1.2，满槽约 5 次。</summary>
         public float StepCostRatio = 1.2f;
 
-        // ===== 着地硬直（本家实测，见 项目私有标定文档（不入库） §2）=====
-        /// <summary>
-        /// 残量充足时的着地硬直（「橙着地」）。本家实测 ≈0.43s ≈ <b>26F</b>。
-        /// 注：早先按「≥半槽 20F」估的值已被实测推翻。
-        /// </summary>
-        public int LandingStunShortFrames = 26;
+        // ===== 着地硬直（本家复刻：二次函数，半槽以上恒定最短）=====
+        //
+        // 公式：hot 或残量 0 → 42F；残量 ≥ 半槽 → 20F；否则 round(20 + 22·t²)，t = (0.5 − ratio) / 0.5
+        //
+        // 实测锚点（本家逐档验证，与公式完全吻合）：
+        //   100% → 20F ｜ 50% → 20F ｜ 40% → 21F ｜ 30% → 24F ｜ 25% → 26F ｜ 20% → 28F ｜ 10% → 34F ｜ 5% → 38F ｜ 0% → 42F
+        //
+        // ⚠ 早先实现把这套读错了两处：① 最小值取了 26（那其实是 **25% 残量**的值）；
+        //    ② 曲线用"半槽到空 span 2F"，导致残量 30% 只多 1 帧。两处都会让落地惩罚整体偏重且形状不对。
 
-        /// <summary>残量接近空时的着地硬直（「赤着地」）。本家实测 ≈0.46s ≈ <b>28F</b>。</summary>
-        public int LandingStunNearEmptyFrames = 28;
+        /// <summary>青着地（残量 ≥ 半槽）的硬直：恒定 **20F**，是整条曲线的最短值。</summary>
+        public int LandingStunMinFrames = 20;
+
+        /// <summary>二次曲线的跨度：t 从 0 到 1，硬直从 20F 涨到 42F（`20 + 22·t²`）。</summary>
+        public float LandingStunCurveSpanFrames = 22f;
 
         /// <summary>
-        /// 过热着地硬直。本家实测 ≈0.7s ≈ <b>42F</b>。
-        /// 注意：这是**着地硬直**；本家另有「过热状态下在空中飘 2 秒（GVS）/ 25 秒（EXVS2）即完全不能操作」的漂浮惩罚，
+        /// 过热着地硬直。本家实测 ≈0.7s ≈ <b>42F</b>（也是公式在 t=1 时的值，自洽）。
+        /// 注意：这是**着地硬直**；本家另有「过热后在空中滞留即逐级缩短可操作时间」的漂浮惩罚，
         /// 本项目阶段 2 不做。
         /// </summary>
         public int OverheatPenaltyFrames = 42;
@@ -196,11 +271,10 @@ namespace DSH.Simulation
         /// </summary>
         public int LockSwitchCooldownFrames = 6;
 
-        /// <summary>
-        /// 锁定丢失判定：相机→目标射线被完全遮挡多少帧后判丢失并切下一目标（§5.4）。
-        /// 一帧就切会把"走过柱子"变成"疯狂换锁"。[待填]
-        /// </summary>
-        public int LockOcclusionGraceFrames = 8;
+        // 注：这里**故意没有**"遮挡宽限帧数"。§5.4 原写的「完全遮挡超过宽限 → 判丢失 → 切下一目标」
+        // 已在 2026-12-06 废除：遮挡不再触发自动切锁（唯一允许的自动切锁是目标死亡）。
+        // 遮挡仍然逐帧统计（`TargetLock.OccludedStreak`），但只作观测用。
+        // 不要为了"让锁定更聪明"把这个参数加回来 —— 那是系统替玩家改目标。
 
         /// <summary>方向型切换的锥形半角（度）：该锥内取夹角最接近的候选。[待填]</summary>
         public float LockStickConeDegrees = 60f;
@@ -218,7 +292,39 @@ namespace DSH.Simulation
         /// </summary>
         public bool LockHoldsFacing = true;
 
-        /// <summary>目标胸口高度（米）：遮挡射线与相机注视点都打这里，不打脚底。</summary>
+        /// <summary>灰盒胸口受击球半径（米）。</summary>
+        public float HurtRadius = 0.5f;
+
+        /// <summary>
+        /// 两台机体水平方向的最小间距（米）。小于它就互相推开（`SimWorld.SeparateOverlaps`）。
+        ///
+        /// 依据：灰盒机体宽 1m + 受击球半径 0.5m，两球相切是 1.0m；留 0.2m 余量，免得"擦身"时
+        /// 每帧在边界上推一下又放开（那种抖动比重叠更难看）。正式机体（2m 高、肩宽约 1.4m）时上调。
+        /// </summary>
+        public float MinFighterSeparation = 1.2f;
+
+        /// <summary>
+        /// 单帧最多把重叠双方推开多少米。**不做瞬移**：一次推到 0 会让贴脸变成"弹开"，
+        /// 0.25m/帧 = 15 m/s，肉眼是"挤开"，同时保证 1.2m 的嵌入 5 帧内解开。
+        /// </summary>
+        public float MaxSeparationPerFrame = 0.25f;
+
+        /// <summary>
+        /// 机体互斥的垂直容差（米）：高度差超过它就不做水平推挤。
+        /// 灰盒有 3 个高度层，一个在 16m 的台子上、一个在脚下 0m，水平投影可能重合 ——
+        /// 那不是"站进同一个点"，不该互相推。
+        /// </summary>
+        public float SeparationHeightTolerance = 2f;
+
+        /// <summary>
+        /// 瞄准轴退化的判定距离（米）：目标与本体的水平距离小于它时，`Atan2(目标 − 自己)` 没有意义
+        /// （重合时 `Atan2(0, 0)` 会让方向每帧在 0 与 π 之间翻，机体于是永远在转）。
+        /// 小于它时**保持上一帧的瞄准轴不动**，见 `TargetLock.Tick`。
+        /// </summary>
+        public float LockFacingMinDistance = 0.2f;
+
+        /// <summary>目标胸口高度（米）。</summary>
+
         public float ChestHeight = 1.2f;
 
         // ----- 相机（§5.4：SmoothDamp 维护距离、最小 2.5m、位置连续不弹跳）-----
@@ -243,6 +349,16 @@ namespace DSH.Simulation
         /// 本家**没有这一条**（它的 Near 构型是固定 offset），是我方 §5.4"两人都要在画面里"的要求。
         /// </summary>
         public float LockCameraNearPullPerMeter = 0.45f;
+
+        /// <summary>
+        /// 贴脸拉远的**上限**（米）。
+        ///
+        /// 没有上限时，BD 冲向目标会让 booming 一路从 7.1 涨到 11.6（贴脸 +4.5m）——
+        /// 相机在 0.4 秒内被推开 4 米，观感是"镜头飞出去"；一旦越过目标开始远离，
+        /// nearPull 消失，相机又被拉回来，就是"然后又突然回正"。
+        /// 限 2 米：足够让两人入画，但不会把镜头甩到远处。
+        /// </summary>
+        public float LockCameraNearPullMax = 2f;
 
         /// <summary>
         /// 完全切到 Far 构型的分离距离（米）。本家没给切换阈值（只给了 `Near.Distance = 0.001` /
@@ -294,14 +410,52 @@ namespace DSH.Simulation
         // （1/20 = 0.05）—— 高速档已经把它表达完了，所以这里不再单独存一个字段，
         // 免得出现两个"水平阻尼"互相打架。垂直方向没有这层重合，单独留字段。
 
+        /// <summary>
+        /// **随驾驶员平移**的跟随比例（0..1）。
+        ///
+        /// 1 = 相机严格贴着驾驶员走（AuroraCircuit 的做法，那边机体是几 m/s）；
+        /// 0 = 完全靠平滑跟随（旧行为，低速档会落后 6 米）。
+        ///
+        /// 本项目 BD 是 **22 m/s**，取 1 会让画面速度感爆表（"镜头飞出去"）——
+        /// 相机没有任何滞后缓冲，背景变成一条飞掠的直线。取 **0.85**：
+        /// 大部分位移硬跟（不再掉队），留 15% 由极坐标在后续帧补齐，形成轻微惯性。
+        /// </summary>
+        public float CameraFocusTravelScale = 0.85f;
+
+        /// <summary>
+        /// 随驾驶员平移的**单帧上限**（米/帧）。防掉帧/瞬移时相机一次跳太远。
+        /// 0.5 m/帧 = 30 m/s，刚好覆盖 BD 的 22 m/s 并留余量；超出部分交给极坐标去追。
+        /// </summary>
+        public float CameraFocusTravelMaxPerFrame = 0.5f;
+
+        /// <summary>
+        /// 相机绕注视点**转动的角速度上限**（度/秒）。
+        ///
+        /// 移植自同源项目 AuroraCircuit 的锁定分支（那边是 `150°/s`）：切目标、
+        /// 或者对手从身边绕到背后时，"远离目标"的方向会突然翻转 ——
+        /// 只用位置插值会让镜头甩过去，**角速度比线速度更容易让人晕**，所以单独卡一道。
+        /// 取 150 与那边一致：转 180° 需要 1.2 秒，够快但不会糊。
+        /// </summary>
+        public float CameraYawTurnDegreesPerSecond = 150f;
+
         /// <summary>垂直跟随阻尼（秒）。本家 FollowDampingTimeVertical = 0.02：纵向比横向更快（不晃）。</summary>
         public float CameraFollowDampingVertical = CameraReference.FollowDampingVertical;
 
         /// <summary>注视点水平阻尼（秒）。本家 TowardDampingTimeHorizontal = 0.1。</summary>
         public float CameraLookAtDampingHorizontal = CameraReference.TowardDampingHorizontal;
 
-        /// <summary>注视点垂直阻尼（秒）。本家 TowardDampingTimeVertical = 0.0：纵向零延迟。</summary>
-        public float CameraLookAtDampingVertical = CameraReference.TowardDampingVertical;
+        /// <summary>
+        /// 注视点垂直阻尼（秒）。
+        ///
+        /// **刻意偏离本家的 0.0**：本家把注视点钉在自己身上、而且没有 BD 悬浮高度，
+        /// 所以"落地时注视点不会跳"。我们自加了 `BoostDashHoverHeight = 0.35`：
+        /// 落地那一帧玩家高度从 0.35 掉到 0，**零延迟的注视点会跟着砸 0.31m**（按近战权重算），
+        /// 而相机位置那边有 0.02s 阻尼 —— 两者不同步，观感就是"落地时画面猛地一顿"。
+        ///
+        /// 取 **0.05s**：落地那 0.31m 分摊到 5 帧左右（约 0.6°/帧），是"视线缓缓压下来"。
+        /// 仍明显快于水平（0.1s），保住"纵向比横向跟得紧"这个本家性质。
+        /// </summary>
+        public float CameraLookAtDampingVertical = 0.05f;
 
         /// <summary>档位响应：静止（本家 MoveSpeed = 3.0）。数值越大跟得越紧，与 SmoothDamp 时间互为倒数。</summary>
         public float CameraResponseIdle = CameraReference.ResponseIdle;
@@ -332,22 +486,69 @@ namespace DSH.Simulation
         public float CameraTierHighSpeed = 12f;
 
         /// <summary>
-        /// 滚转上限（度）· <b>Near 构型</b>：本家 `Near.ZRotate.MaxAngle = 10`。
-        /// 近战时横移的侧倾更明显 —— 距离越近，横移在画面上越"有一脚"。
+        /// 滚转上限（度）· **Near 构型**。
+        ///
+        /// ⚠ 数值来自另一个同源项目的实测结论（`AuroraCircuit/web/mobility-fx.js`）：
+        ///   - **主玩法跟随镜头完全不滚**（`view.js` 里没有任何 `rotateZ`）
+        ///   - BD 的镜头反馈用的是 **FOV 冲击**（+1.4~3.6°），不是滚转
+        ///   - 只有 **Step** 才滚，上限 **0.011 rad ≈ 0.63°**（arcade 档；`steady` 档为 0，且那是默认档）
+        ///   - 演出镜头的 bank 上限被 `clamp(…, -3.5, 3.5)` 卡在 **±3.5°**
+        ///
+        /// 那边把滚动量级压在 1° 以内，而我们之前按本家 `ZRotate.MaxAngle = 10` 直接取 10° ——
+        /// **差一个数量级**。这就是"回正突兀"和"落地后还歪着走一段"反复出现的根因：
+        /// 滚 10° 之后无论怎么回正，过程都看得见。取 **1.2°**（≈ 那边的两倍，因为本项目 BD 速度 22 m/s 比那边快）。
         /// </summary>
-        public float CameraRollMaxDegreesNear = CameraReference.NearRollMaxDegrees;
+        public float CameraRollMaxDegreesNear = 1.2f;
 
-        /// <summary>滚转上限（度）· <b>Far 构型</b>：本家 `Far.ZRotate.MaxAngle = 5`（远距更克制）。</summary>
-        public float CameraRollMaxDegreesFar = CameraReference.FarRollMaxDegrees;
+        /// <summary>滚转上限（度）· **Far 构型**：按同源项目的比例再压一半。</summary>
+        public float CameraRollMaxDegreesFar = 0.6f;
 
-        /// <summary>滚转回正时长（秒）。本家 ZRotateRevertDuration = 2.0。</summary>
-        public float CameraRollRevertDuration = CameraReference.ZRotateRevertDuration;
+        /// <summary>
+        /// BD 起手的 **FOV 冲击**（度）：冲刺的"加速感"用镜头视角变化表达，而不是用滚转。
+        ///
+        /// 同源项目的实现是 `fov += 1.4 + 1.5 × exp(-(t−2)/5)`（基础 FOV 46，即 +3~+7.8%）：
+        /// 起手瞬间最大、随后衰减到一个较小的持续值，松手后按时间常数 1/22 ≈ 0.045s 回落。
+        /// 这里取 2.5°（基础 65，约 +3.8%），同样带起手冲击衰减。
+        /// </summary>
+        public float CameraFovKickBoost = 2.5f;
+
+        /// <summary>Step 的 FOV 冲击（度）：比 BD 小，Step 是短促位移不是持续加速。</summary>
+        public float CameraFovKickStep = 1.2f;
+
+        /// <summary>FOV 冲击的**上升**时间常数（秒）。同源项目用 1/22 ≈ 0.045s，跟上要快。</summary>
+        public float CameraFovKickTime = 0.045f;
+
+        /// <summary>
+        /// FOV 冲击的**回落**时间常数（秒）。
+        ///
+        /// 刻意比上升慢 3 倍多（0.15 vs 0.045）：升得快才有"点火"的冲击力，
+        /// 降得快就是画面"猛地一缩"—— 那正是上机反馈里的"然后又突然回正"。
+        /// 同源项目不分升降（单一时常数），是因为它的 FOV 变化只有 1.4~3.6°、幅度小；
+        /// 我们的量级相近，但 65° 基础上的 2.5° 在回缩时更显眼，所以拆成两条曲线。
+        /// </summary>
+        public float CameraFovKickFallTime = 0.15f;
+
+        /// <summary>
+        /// 滚转回正时长（秒）。
+        ///
+        /// **刻意偏离本家的 2.0**：回正从"冲刺结束"开始计时，而地面 BD 的落地要等滑行段
+        /// （`BoostDashEndFrames = 48F = 0.8s`）走完。取 2.0 时，落地那一刻只回正了 24%，
+        /// 还剩 76% 的倾斜要在落地后继续走 1.3 秒 —— 上机反馈的"落地后镜头还歪着走一段"就是它。
+        ///
+        /// 取 **0.8s 与滑行段等长**：滑行结束时已回正 89%，落地那一刻只剩约 1°，尾部自然收掉。
+        /// 空中松手（不落地）时总时长 0.965s，仍保有"冲刺后的惯性"，不会显得急刹。
+        /// </summary>
+        public float CameraRollRevertDuration = 0.8f;
 
         /// <summary>冲刺结束到开始回正的延迟（秒）。本家 DashEndZRotateRevertDelay = 0.165。</summary>
         public float CameraRollRevertDelay = CameraReference.DashEndZRotateRevertDelay;
 
-        /// <summary>滚转跟随速度（度/秒）。**推定值**（本家只给了上限与回正时长）：0.11 秒转满 10°。</summary>
-        public float CameraRollFollowDegreesPerSecond = 90f;
+        /// <summary>
+        /// 滚转跟随的**时间常数**（秒）：冲刺中横移时，镜头滚转以指数逼近目标角。
+        /// 0.08 秒意味着"约 3 帧走完六成"，看起来是机身顺势侧倾，不是"啪一下歪过去"。
+        /// （旧实现用 90°/s 的限速逼近，启动瞬间速度从 0 跳到满速，是突兀的另一半来源。）
+        /// </summary>
+        public float CameraRollFollowTime = 0.08f;
 
         /// <summary>
         /// 每 (m/s) 垂直速度带来的额外镜头上抬量（米）。
@@ -355,6 +556,18 @@ namespace DSH.Simulation
         /// 所以这里按比例缩放；下落的额外倍数在 `CameraFeel.VerticalOffsetFor` 里按 Far 的 15/10 插值。
         /// </summary>
         public float CameraRiseOffsetPerMeterPerSecond = 0.1f;
+
+        /// <summary>
+        /// Rise/Fall 垂直偏移的**时间平滑**（秒）。
+        ///
+        /// 落地那一刻 `VerticalSpeed` 被清零（`OnLanded`），`VerticalOffsetFor` 会从
+        /// 0.5~1.2m **一帧归零**；而垂直阻尼是 0.02s（本家"纵向零延迟"），
+        /// 于是相机在不到两帧内往下砸一米 —— 上机反馈的"BD 落地时突然回正"就是这个。
+        ///
+        /// 取 0.18s：约 11 帧淡出，落地时是"缓缓落座"而不是"砸下来"。
+        /// 起跳时的抬升也走同一条曲线，所以起飞同样更柔和（不会一窜）。
+        /// </summary>
+        public float CameraRiseOffsetSmoothTime = 0.18f;
 
         /// <summary>换锁过渡时长（秒）：本家 `SwitchDuration = 0.66`。本阶段由 `LimitStep` 承担，未直接使用。</summary>
         public float CameraSwitchDuration = CameraReference.SwitchDuration;
@@ -392,21 +605,28 @@ namespace DSH.Simulation
         public float StepCostFor(float baseBoostDashCost) => baseBoostDashCost * StepCostRatio;
 
         /// <summary>
-        /// 着地硬直：残量 ≥ 半槽 → 26F；半槽到空按二次曲线过渡到 28F；过热 → 42F。
+        /// 着地硬直（本家复刻）。三种情形：
+        ///   ① 过热 **或** 残量为 0 → 42F
+        ///   ② 残量 ≥ 半槽 → **20F**（恒定为最短，不是"越多越短"）
+        ///   ③ 否则 → `round(20 + 22·t²)`，其中 `t = (0.5 − ratio) / 0.5`
         ///
-        /// 曲线形状来自本家实测（见 项目私有标定文档（不入库） §2）：**残量从半槽掉到空，硬直只多约 2 帧**，
-        /// 真正的跳变发生在"过热"那一下。所以这里把 span 压到 2F，而不是摊到 22F。
+        /// 曲线是**二次函数**不是反比例：半槽附近几乎不变（50%→20F、40%→21F），
+        /// 越接近空增长越快（10%→34F、5%→38F），过热那一下直接跳到 42F。
+        /// 逐档锚点见上方的表（100/50/40/30/25/20/10/5/0 → 20/20/21/24/26/28/34/38/42）。
+        ///
+        /// 调用时机必须**在回满之前**：`OnLanded` 先用着地前残量算长度，再 `RefillOnLand()`。
         /// </summary>
         public int LandingStunFrames(float remainingBoost, bool overheated)
         {
             if (overheated) return OverheatPenaltyFrames;
+            if (remainingBoost <= Epsilon) return OverheatPenaltyFrames; // 气见底按过热处理（本家同口径）
 
-            float half = MaxBoost * 0.5f;
-            if (remainingBoost >= half - Epsilon) return LandingStunShortFrames;
+            float ratio = remainingBoost / MaxBoost;
+            if (ratio >= 0.5f) return LandingStunMinFrames;
 
-            float t = 1f - MechMath.Clamp(remainingBoost / half, 0f, 1f);
-            int span = LandingStunNearEmptyFrames - LandingStunShortFrames;
-            return LandingStunShortFrames + (int)(span * t * t + 0.5f);
+            float t = (0.5f - ratio) / 0.5f;
+            float frames = LandingStunMinFrames + LandingStunCurveSpanFrames * t * t;
+            return (int)(frames + 0.5f); // 四舍五入：25% 残量必须落到 26F，截断会少 1 帧
         }
     }
 }

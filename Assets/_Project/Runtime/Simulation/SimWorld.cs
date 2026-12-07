@@ -10,13 +10,18 @@ namespace DSH.Simulation
     ///   把瞄准轴写进机体。默认关闭是为了让"只测状态机"的既有断言不被锁定扰动 ——
     ///   这不是"以后记得开"的临时开关，而是**显式接线**：场景/AI/测试谁需要锁定谁自己开。
     ///
-    /// 判定（G2-4/G2-5）仍不在这里：它读这里的状态，只通过受击入口写（C7）。
+    /// 各机体推进后统一检测扫掠接触，再通过受击入口结算同帧命中。
     /// </summary>
     public sealed class SimWorld
     {
         private readonly SimConfig _cfg;
         private readonly List<FighterSim> _fighters = new List<FighterSim>();
         private readonly List<TargetLock> _locks = new List<TargetLock>();
+
+        private readonly List<Vec3> _previousFeet = new List<Vec3>();
+        private readonly List<bool> _frozen = new List<bool>();
+        private readonly List<(int attacker, int victim, MoveRow row, Vec2 direction, bool blocked)> _contacts =
+            new List<(int, int, MoveRow, Vec2, bool)>();
 
         public int Tick { get; private set; }
 
@@ -34,6 +39,8 @@ namespace DSH.Simulation
             var f = new FighterSim(_cfg, moves, characterMilliCost, team);
             f.PlaceAt(position, 0f, facing);
             _fighters.Add(f);
+            _previousFeet.Add(Vec3.Zero);
+            _frozen.Add(false);
             return f;
         }
 
@@ -68,9 +75,192 @@ namespace DSH.Simulation
                 // 锁定先跑：机体本帧的输入映射要用本帧的瞄准轴（否则转向永远慢一帧）
                 if (i < _locks.Count) _locks[i].Tick(_fighters, frame, i, lockContext);
 
-                _fighters[i].Tick(frame);
+                FighterSim fighter = _fighters[i];
+                _previousFeet[i] = Vec3.FromPlanar(fighter.Position, fighter.Height);
+                _frozen[i] = fighter.HitstopFrames > 0;
+                fighter.Tick(frame);
             }
+            SeparateOverlaps();
+            TrackIncomingShots();
+            ResolveContacts();
+            FinishDodges();
             Tick++;
+        }
+
+        /// <summary>
+        /// 机体互斥：两台机体的水平距离小于 `SimConfig.MinFighterSeparation` 时把重叠解开
+        /// （单帧上限 `MaxSeparationPerFrame`）；高度差超过 `SeparationHeightTolerance` 视为不同层，不处理。
+        ///
+        /// 为什么必须有这一层：没有它，两个方块可以站在**同一个点**上。那不只是穿模 ——
+        /// 锁定瞄准轴取 `Atan2(目标 − 自己)`，重合时这个方向只剩浮点残差、每帧在 0 与 π 之间翻，
+        /// 于是两台机体被 `FaceTowardsLock` 拖着**一直旋转**（修复前实测：120 帧累计 46.55 rad ≈ 7.4 圈）。
+        ///
+        /// 四条刻意的约束：
+        ///   1. **只动位置**（`NudgePosition`）—— 不清速度、不改朝向。推挤是"实体不可重叠"，不是"被撞开"；
+        ///   2. **谁侵入谁退** —— 只在双方都往对方挤（或被击飞叠在一起）时才各退一半，
+        ///      否则"顶着对手走"会把守方当箱子推着满场跑；
+        ///   3. **不做瞬移** —— 每帧最多 0.25m，嵌入靠几帧解开，观感是"挤开"而不是"弹开"；
+        ///   4. **完全重合时用按下标的确定方向** —— 方向在本体上无定义，但结果必须可复现（`G2-1`）。
+        /// </summary>
+        private void SeparateOverlaps()
+        {
+            float min = _cfg.MinFighterSeparation;
+            if (min <= 0f || _fighters.Count < 2) return;
+            float maxPush = _cfg.MaxSeparationPerFrame;
+
+            for (int i = 0; i < _fighters.Count; i++)
+            {
+                FighterSim a = _fighters[i];
+                if (!a.Alive) continue;
+
+                for (int j = i + 1; j < _fighters.Count; j++)
+                {
+                    FighterSim b = _fighters[j];
+                    if (!b.Alive) continue;
+
+                    // 高度差太大说明两人不在同一层（灰盒 3 个高度层）：水平投影重合也不该互推。
+                    if (MechMath.Abs(a.Height - b.Height) > _cfg.SeparationHeightTolerance) continue;
+
+                    // 高速位移（BD / Step / 收尾滑行）**不与敌方互斥**：那是"贴着敌机飞过去"的动作。
+                    //
+                    // 互斥在这里会变成灾难：BD 每帧 22/60 = 0.367m，而推挤每帧最多 0.25m ——
+                    // 追不上就深度嵌入，位置每帧剧烈变化又把瞄准轴带着转，最后变成
+                    // **绕着敌机快速公转**（修复前实测：60 帧绕了 22.07 rad ≈ 3.5 圈）。
+                    // 高速时允许穿过；穿过之后瞄准轴有退化保护兜底（`LockFacingMinDistance`），不会抖。
+                    if (IgnoresSeparation(a) || IgnoresSeparation(b)) continue;
+
+                    Vec2 delta = b.Position - a.Position;
+                    float distance = delta.Length;
+                    if (distance >= min) continue;
+
+                    Vec2 direction = distance > 1e-4f ? delta / distance : FallbackDirection(i, j);
+
+                    // 预算必须追得上本帧的接近量：否则"我推你赶"会留下永久嵌入，
+                    // 嵌入越深、方向变化越猛，观感就从"挤开"变成"抖"。平时按 `MaxSeparationPerFrame`，
+                    // 被高速机体撞上时自动放宽到能抵消这一帧的接近速度。
+                    float approach = MechMath.Abs(Vec2.Dot(a.Velocity - b.Velocity, direction)) /
+                                     MechMath.LogicFrameRate;
+                    float budget = MechMath.Max(maxPush, approach * 1.1f);
+                    float push = MechMath.Min(min - distance, budget);
+
+                    // 谁在往里挤，谁退。都不挤（比如被击飞落到一起）就各退一半。
+                    // 只推"侵入方"是要保证"顶着对手走"不会把对方一路推走 ——
+                    // 贴身逼近在格斗里是常态，若推挤把攻方与守方各推一半，守方就会被当成箱子推着满场跑。
+                    bool aIntrudes = Vec2.Dot(a.Velocity, direction) > 0f;
+                    bool bIntrudes = Vec2.Dot(b.Velocity, direction) < 0f;
+                    if (aIntrudes && !bIntrudes)
+                    {
+                        a.NudgePosition(direction * -push);
+                    }
+                    else if (bIntrudes && !aIntrudes)
+                    {
+                        b.NudgePosition(direction * push);
+                    }
+                    else
+                    {
+                        a.NudgePosition(direction * (-push * 0.5f));
+                        b.NudgePosition(direction * (push * 0.5f));
+                    }
+                }
+            }
+        }
+
+        /// <summary>两人站在同一个点上时方向未定义 —— 按机体下标给一个确定的方向（同一输入必得同一结果）。</summary>
+        private static Vec2 FallbackDirection(int i, int j) =>
+            ((i + j) & 1) == 0 ? new Vec2(1f, 0f) : new Vec2(0f, 1f);
+
+        /// <summary>高速位移：这三种状态配"贴着对手飞过去"，不吃机体互斥。</summary>
+        private static bool IgnoresSeparation(FighterSim fighter) =>
+            fighter.State == FighterState.BoostDash ||
+            fighter.State == FighterState.Step ||
+            fighter.State == FighterState.DashEnd;
+
+        private void TrackIncomingShots()
+        {
+            for (int i = 0; i < _fighters.Count; i++)
+            {
+                FighterSim source = _fighters[i];
+                MoveRuntime shot = source.Move;
+                if (source.State != FighterState.Attack || shot == null || shot.Row.Type != MoveType.Ranged) continue;
+                if (shot.Frame == 0 && LockOf(i)?.HasTarget == true)
+                {
+                    int j = LockOf(i).TargetIndex;
+                    FighterSim target = _fighters[j];
+                    Vec3 relative = Vec3.FromPlanar(target.Position - source.Position,
+                        target.Height - source.Height + _cfg.ChestHeight - shot.Row.HitboxHeight);
+                    if (CombatSweep.Connects(relative, relative, Vec2.FromAngle(source.Facing),
+                        shot.Row.HitboxReach, shot.Row.HitboxRadius + _cfg.HurtRadius)) shot.ThreatenedFighter = j;
+                }
+                if (shot.ThreatenedFighter >= 0)
+                {
+                    FighterState state = _fighters[shot.ThreatenedFighter].State;
+                    if (state == FighterState.Step || state == FighterState.BoostDash) shot.SawEvasion = true;
+                }
+            }
+        }
+
+        private void FinishDodges()
+        {
+            foreach (FighterSim source in _fighters)
+            {
+                MoveRuntime shot = source.Move;
+                if (source.State != FighterState.Attack || shot == null || shot.ThreatenedFighter < 0 ||
+                    shot.Frame != shot.Row.HitboxTo) continue;
+                int j = shot.ThreatenedFighter;
+                FighterSim target = _fighters[j];
+                target.ConsecutiveDodges = target.Alive && shot.SawEvasion && !shot.AlreadyTouched(j)
+                    ? target.ConsecutiveDodges + 1 : 0;
+                shot.ThreatenedFighter = -1;
+            }
+        }
+
+        private void ResolveContacts()
+        {
+            _contacts.Clear();
+            for (int i = 0; i < _fighters.Count; i++)
+            {
+                FighterSim source = _fighters[i];
+                MoveRuntime move = source.Move;
+                if (_frozen[i] || !source.Alive || source.State != FighterState.Attack ||
+                    move == null || !move.HasHitbox || move.Phase != MovePhase.Active) continue;
+
+                MoveRow row = move.Row;
+                Vec2 forward = Vec2.FromAngle(source.Facing);
+                Vec3 height = new Vec3(0f, 0f, _cfg.ChestHeight - row.HitboxHeight);
+                for (int j = 0; j < _fighters.Count; j++)
+                {
+                    FighterSim target = _fighters[j];
+                    if (i == j || !target.Alive || target.Invulnerable || move.AlreadyTouched(j) ||
+                        (source.Team >= 0 && source.Team == target.Team)) continue;
+
+                    Vec3 from = _previousFeet[j] - _previousFeet[i] + height;
+                    Vec3 to = Vec3.FromPlanar(target.Position - source.Position, target.Height - source.Height) + height;
+                    if (!CombatSweep.Connects(from, to, forward, row.HitboxReach, row.HitboxRadius + _cfg.HurtRadius)) continue;
+
+                    bool blocked = target.State == FighterState.Guard &&
+                        Vec2.Dot(Vec2.FromAngle(target.Facing), source.Position - target.Position) >= 0f;
+                    if (!blocked) move.LandedHit = true;
+                    move.RecordContact(j);
+                    _contacts.Add((i, j, row, forward, blocked));
+                }
+            }
+
+            // Detect every contact before interrupting either side, so trades survive roster order.
+            foreach (var contact in _contacts)
+            {
+                FighterSim source = _fighters[contact.attacker];
+                FighterSim target = _fighters[contact.victim];
+                MoveRow row = contact.row;
+                if (contact.blocked) target.Blocks++;
+                else
+                {
+                    source.HitsLanded++;
+                    source.DamageDealt += row.Damage;
+                    target.ReceiveAttack(row, contact.direction);
+                }
+                if (source.HitstopFrames < row.Hitstop) source.ApplyHitstop(row.Hitstop);
+                if (target.HitstopFrames < row.Hitstop) target.ApplyHitstop(row.Hitstop);
+            }
         }
 
         /// <summary>全状态哈希。同一逻辑帧序列必须给出同一个值（G2-1）。</summary>

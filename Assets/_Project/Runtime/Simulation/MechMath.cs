@@ -48,6 +48,12 @@ namespace DSH.Simulation
         public static float Cos(float rad) => (float)Math.Cos(rad);
         public static float Atan2(float y, float x) => (float)Math.Atan2(y, x);
 
+        /// <summary>
+        /// 向下取整（double 版）：`FrameClock` 的纳秒累加器要用。
+        /// 放这里是为了让"模拟层不散写 `Math.`"这条（`C3`）能被一条搜索验证，不留例外。
+        /// </summary>
+        public static double Floor(double v) => Math.Floor(v);
+
         /// <summary>幂（后 BD 的递增成本要用）。</summary>
         public static float Pow(float v, int exponent)
         {
@@ -64,6 +70,9 @@ namespace DSH.Simulation
 
         /// <summary>反正弦（输入先钳到 [−1, 1]：浮点误差会让 1.0000001 直接变 NaN）。</summary>
         public static float Asin(float v) => (float)Math.Asin(Clamp(v, -1f, 1f));
+
+        /// <summary>自然指数。做指数逼近（`1 − e^(−dt/τ)`）时用，比线性限速少一次速度突变。</summary>
+        public static float Exp(float v) => (float)Math.Exp(v);
 
         public const float DegToRad = 0.017453292519943295f;
         public const float RadToDeg = 57.29577951308232f;

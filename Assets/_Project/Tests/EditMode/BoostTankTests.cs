@@ -64,27 +64,67 @@ namespace DSH.Tests.EditMode
         }
 
         [Test]
-        public void HoldingBoostReachesOverheatAround258Frames()
+        public void HoldingBoostReachesOverheatAfterTheReverseEngineeredWindow()
         {
-            var tank = new BoostTank(Cfg, 2000);
+            // 本家口径：起手先扣 bdCost → 起手后 12F 不收巡航费 → 剩下的按速率烧完。
+            // 三段加起来 = 4.3 秒 = 258F（本家实测 258）。
+            var cfg = Cfg;
+            var tank = new BoostTank(cfg, 2000);
+            Assert.IsTrue(tank.TrySpend(tank.BoostDashCost), "先付起手成本");
 
-            for (int i = 0; i < 257; i++) tank.DrainPerSecond(Cfg.BoostHoldDrainPerSecond);
-            Assert.IsFalse(tank.Overheated, "257F（≈4.28s）还没到过热");
+            int cruising = 0;
+            while (!tank.Overheated && cruising < 400)
+            {
+                tank.DrainPerSecond(tank.BoostDashSustainPerSecond);
+                cruising++;
+            }
 
-            tank.DrainPerSecond(Cfg.BoostHoldDrainPerSecond);
-            Assert.IsTrue(tank.Overheated, "258F（≈4.3s）到过热（S5.2 锚点）");
+            Assert.AreEqual(246, cruising, 2,
+                "起手之后还要烧 246F 才过热；加 12F 不收费的起手段 = 258F（4.3s）");
+            Assert.AreEqual(258, cruising + cfg.BoostDashMinFrames, 2, "总时长对齐本家的 258F");
         }
 
         [Test]
-        public void HoldingJumpReachesOverheatAround150Frames()
+        public void SustainDurationIsTheSameAcrossCostTiers()
         {
-            var tank = new BoostTank(Cfg, 2000);
+            // 全机共通的不是"每秒速率"，而是"按住到过热的总时长"。
+            // 起手成本大的机体（3000 扣 12.5）剩得多，所以速率略快，但总时长一样。
+            var cfg = Cfg;
+            foreach (int cost in new[] { 1500, 2000, 2500, 3000 })
+            {
+                var tank = new BoostTank(cfg, cost);
+                tank.TrySpend(tank.BoostDashCost);
 
-            for (int i = 0; i < 149; i++) tank.DrainPerSecond(Cfg.JumpHoldDrainPerSecond);
-            Assert.IsFalse(tank.Overheated);
+                int frames = 0;
+                while (!tank.Overheated && frames < 400)
+                {
+                    tank.DrainPerSecond(tank.BoostDashSustainPerSecond);
+                    frames++;
+                }
 
-            tank.DrainPerSecond(Cfg.JumpHoldDrainPerSecond);
-            Assert.IsTrue(tank.Overheated, "150F（≈2.5s）到过热（S5.2 锚点）");
+                Assert.That(frames, Is.InRange(244, 248),
+                    "Cost " + cost + " 的巡航段也应 ≈246F（总时长一致，不是速率一致）");
+            }
+        }
+
+        [Test]
+        public void JumpThenHoldReachesOverheatInTwoPointFiveSeconds()
+        {
+            // 起跳先扣 4，剩下的 96 按 (96 ÷ 2.5s) 烧 → 正好 150F（本家实测 150）。
+            var cfg = Cfg;
+            var tank = new BoostTank(cfg, 2000);
+
+            Assert.IsTrue(tank.TrySpend(cfg.JumpCost), "起跳先扣 4");
+            Assert.AreEqual(96f, tank.Current, 1e-3f);
+
+            int frames = 0;
+            while (!tank.Overheated && frames < 400)
+            {
+                tank.DrainPerSecond(cfg.JumpHoldDrainPerSecond);
+                frames++;
+            }
+
+            Assert.AreEqual(150, frames, 2, "扣除起跳成本后，长按 150F（2.5s）到过热");
         }
 
         [Test]
@@ -100,17 +140,41 @@ namespace DSH.Tests.EditMode
         }
 
         [Test]
-        public void LandingStunCurveMatchesAnchor()
+        public void LandingStunCurveMatchesEveryAnchor()
         {
             var cfg = Cfg;
 
-            // 本家实测（项目私有标定文档（不入库） §2）：橙着地 26F / 赤着地 28F / 过热 42F，
-            // 残量从半槽掉到空只多约 2 帧，跳变发生在过热那一下。
-            Assert.AreEqual(26, cfg.LandingStunFrames(100f, false), "残量满 → 26F");
-            Assert.AreEqual(26, cfg.LandingStunFrames(50f, false), "残量正好半槽 → 仍是 26F");
-            Assert.AreEqual(27, cfg.LandingStunFrames(25f, false), "半槽到空的中点 → 27F（只多 1 帧）");
-            Assert.AreEqual(28, cfg.LandingStunFrames(0f, false), "残量 0 → 28F（赤着地）");
+            // 本家复刻规格的逐档实测锚点（二次函数，半槽以上恒定最短）：
+            //   100% → 20 ｜ 50% → 20 ｜ 40% → 21 ｜ 30% → 24 ｜ 25% → 26 ｜ 20% → 28 ｜ 10% → 34 ｜ 5% → 38 ｜ 0% → 42
+            Assert.AreEqual(20, cfg.LandingStunFrames(100f, false), "满槽 → 20F（青着地，最短）");
+            Assert.AreEqual(20, cfg.LandingStunFrames(50f, false), "正好半槽 → 仍是 20F");
+            Assert.AreEqual(21, cfg.LandingStunFrames(40f, false), "40% → 21F");
+            Assert.AreEqual(24, cfg.LandingStunFrames(30f, false), "30% → 24F");
+            Assert.AreEqual(26, cfg.LandingStunFrames(25f, false), "25% → 26F（橙着地）");
+            Assert.AreEqual(28, cfg.LandingStunFrames(20f, false), "20% → 28F（赤着地）");
+            Assert.AreEqual(34, cfg.LandingStunFrames(10f, false), "10% → 34F");
+            Assert.AreEqual(38, cfg.LandingStunFrames(5f, false), "5% → 38F");
+            Assert.AreEqual(42, cfg.LandingStunFrames(0f, false), "0% → 42F（与过热同口径）");
             Assert.AreEqual(42, cfg.LandingStunFrames(100f, true), "过热 → 一律 42F");
+        }
+
+        [Test]
+        public void LandingStunIsMonotonicInRemainingBoost()
+        {
+            var cfg = Cfg;
+
+            // 从 1% 起算：0% 是本家的特判（与过热同口径 42F），比 1%（41F）大一点，
+            // 那一帧的跳变是规则本身，不是曲线错误。
+            int previous = int.MaxValue;
+            for (float boost = 1f; boost <= 100f; boost += 1f)
+            {
+                int frames = cfg.LandingStunFrames(boost, false);
+                Assert.LessOrEqual(frames, previous, "残量越多硬直不能更长（" + boost + "%）");
+                Assert.That(frames, Is.InRange(20, 42));
+                previous = frames;
+            }
+
+            Assert.AreEqual(42, cfg.LandingStunFrames(0f, false), "0% 直接按过热口径封顶");
         }
     }
 }

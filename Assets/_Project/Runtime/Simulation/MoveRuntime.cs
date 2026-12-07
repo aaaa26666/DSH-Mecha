@@ -23,6 +23,24 @@ namespace DSH.Simulation
     {
         private readonly HashSet<string> _cancelTargets;
 
+        internal int ThreatenedFighter = -1;
+        internal bool SawEvasion;
+        internal bool LandedHit;
+
+        private readonly List<int> _contacts = new List<int>();
+        internal bool AlreadyTouched(int index) => _contacts.Contains(index);
+        internal void RecordContact(int index) => _contacts.Add(index);
+
+        internal ulong HashContacts(ulong hash)
+        {
+            hash = SimHash.Mix(hash, ThreatenedFighter);
+            hash = SimHash.Mix(hash, SawEvasion ? 1 : 0);
+            hash = SimHash.Mix(hash, LandedHit ? 1 : 0);
+            hash = SimHash.Mix(hash, _contacts.Count);
+            foreach (int index in _contacts) hash = SimHash.Mix(hash, index);
+            return hash;
+        }
+
         public readonly MoveRow Row;
 
         /// <summary>招式内帧号，0 起：0..startup-1 発生 / startup..startup+active-1 持続 / 之后 後摇。</summary>

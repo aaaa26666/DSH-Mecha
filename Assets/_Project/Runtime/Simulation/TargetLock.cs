@@ -30,9 +30,14 @@ namespace DSH.Simulation
     /// 已定的**结构**（数值是 `[待填]`，放 SimConfig）：
     ///   1. 强制锁定：只要场上还有可选目标，就一定有锁定目标，不存在"空锁"状态。
     ///   2. 切换优先级：视线夹角 + 距离加权；带方向输入时走锥形定向切换。
-    ///   3. 丢失判定：相机→目标射线被完全遮挡累计超过宽限帧数 → 判丢失并切下一目标（§5.4）。
-    ///   4. 目标死亡：立即平滑切到下一目标，不等遮挡宽限。
-    ///   5. 切回延迟：一次切换后若干帧内忽略再次切换，防连按切花。
+    ///   3. **自动切锁只有一条**：当前目标**死亡** → 切到仍存活的敌方。
+    ///      遮挡、超距离、看不见 —— 一律**保持锁定**，不许自己跑掉（2026-12-06 修正，见 §10）。
+    ///   4. 切回延迟：一次切换后若干帧内忽略再次切换，防连按切花。
+    ///
+    /// 为什么把"遮挡即丢失"删掉：那是把**视觉判断**塞进了锁定规则。
+    /// 锁定的语义是"玩家的意图指向谁"，不是"玩家此刻看不看得见谁"。
+    /// 被柱子挡住时自动跳到另一个人身上，等于系统替玩家改了目标 —— 本作不做这件事。
+    /// 遮挡仍然统计（`OccludedStreak`），只是**只用于观测**：HUD、录像分析、以后的视觉提示。
     ///
     /// 刻意不做的事：
     ///   - 不写 FighterSim 的状态，只通过 SetLockReference 告诉它"瞄准轴在哪个方向"。
@@ -63,13 +68,18 @@ namespace DSH.Simulation
         /// <summary>玩家主动切换的次数（`G2-8` 的程序计数，也上 HUD）。</summary>
         public int SwitchCount => _switchCount;
 
-        /// <summary>因目标死亡/被完全遮挡而自动切换的次数。</summary>
+        /// <summary>
+        /// 自动切换的次数。**只可能是"目标死亡"这一种原因** ——
+        /// 遮挡与超距离都不再触发自动切换（见类注释 3）。
+        /// </summary>
         public int LossCount => _lossCount;
 
         /// <summary>瞄准轴（自身 → 目标，弧度）。没有目标时等于机体朝向，由调用方决定怎么用。</summary>
         public float LockFacing => _lockFacing;
 
-        /// <summary>当前目标被完全遮挡的连续帧数（HUD 与断言用）。</summary>
+        /// <summary>
+        /// 当前目标被完全遮挡的连续帧数。**纯观测量**：不上 HUD 判据、不参与切换。
+        /// </summary>
         public int OccludedStreak => _occludedStreak;
 
         public void Reset()
@@ -103,21 +113,17 @@ namespace DSH.Simulation
 
             if (_cooldown > 0) _cooldown--;
 
-            // ---- ① 当前目标是否还算数（存活 / 距离 / 遮挡宽限）----
-            bool keep = IsSelectable(fighters, selfIndex, _targetIndex);
+            // ---- ① 当前目标是否还算数：**只有死亡（或不再是敌方）才会失去锁定** ----
+            bool keep = IsStillLockable(fighters, selfIndex, _targetIndex);
 
             if (keep && ctx.Occlusion != null)
             {
+                // 遮挡只做观测，**不触发切换**：看不见 ≠ 失去锁定
                 FighterSim target = fighters[_targetIndex];
                 Vec3 from = ctx.Observer;
                 Vec3 to = Vec3.FromPlanar(target.Position, target.Height + _cfg.ChestHeight);
                 if (ctx.Occlusion.IsBlocked(from, to)) _occludedStreak++;
                 else _occludedStreak = 0;
-
-                if (_occludedStreak > _cfg.LockOcclusionGraceFrames)
-                {
-                    keep = false; // §5.4：完全遮挡超过宽限 → 判丢失 → 切下一目标
-                }
             }
             else
             {
@@ -126,11 +132,11 @@ namespace DSH.Simulation
 
             if (!keep)
             {
+                // 唯一走到这里的正常原因是"原目标死亡"（或开局还没有目标、目标下标失效）
                 int previous = _targetIndex;
-                int next = PickBest(fighters, selfIndex, exclude: previous);
-                _targetIndex = next;
+                _targetIndex = PickBest(fighters, selfIndex, exclude: previous);
                 _occludedStreak = 0;
-                if (previous >= 0) _lossCount++; // 丢了才计，开局第一次上锁不算丢失
+                if (previous >= 0) _lossCount++;
             }
 
             // ---- ② 玩家主动切换（切回延迟内忽略，防连按切花）----
@@ -153,7 +159,14 @@ namespace DSH.Simulation
             if (_targetIndex >= 0 && _targetIndex < fighters.Count)
             {
                 Vec2 delta = fighters[_targetIndex].Position - self.Position;
-                _lockFacing = MechMath.Atan2(delta.Y, delta.X);
+
+                // 目标贴在自己身上时这个方向**没有意义**：`Atan2` 的输入只剩浮点残差，
+                // 结果每帧在 0 与 π 之间翻，机体会被 `FaceTowardsLock` 拖着一直转。
+                // 这时保持上一帧的瞄准轴（开局就重叠则停在初始值），而不是重算一个噪声方向。
+                // 正常的"贴近"由 `SimWorld.SeparateOverlaps` 保证不会退化到这一步。
+                if (delta.SqrLength > _cfg.LockFacingMinDistance * _cfg.LockFacingMinDistance)
+                    _lockFacing = MechMath.Atan2(delta.Y, delta.X);
+
                 self.SetLockReference(true, _lockFacing);
             }
             else
@@ -173,6 +186,11 @@ namespace DSH.Simulation
         // 候选与打分
         // =====================================================================
 
+        /// <summary>
+        /// **候选筛选**（只在"自动选一个目标"和"玩家切换"时用）：存活 / 非队友 / 在最大锁定距离内。
+        /// 注意它**不是**"当前目标还算不算数"的判据 —— 那个是 `IsStillLockable`。
+        /// 这两件事必须分开：把候选条件拿来判"已锁的目标是否有效"，就会在目标跑远时自动脱锁。
+        /// </summary>
         private bool IsSelectable(IReadOnlyList<FighterSim> fighters, int selfIndex, int index)
         {
             if (index < 0 || index >= fighters.Count) return false;
@@ -184,6 +202,26 @@ namespace DSH.Simulation
             if (self.Team >= 0 && target.Team >= 0 && self.Team == target.Team) return false; // 队友不可锁（2v2 预留）
 
             return Vec2Distance(self.Position, target.Position) <= _cfg.LockMaxDistance;
+        }
+
+        /// <summary>
+        /// **已锁住的目标是否还算数**。只看：下标有效、不是自己、活着、不是队友。
+        ///
+        /// **刻意不检查距离、不检查遮挡**：这两条都不该让锁定自己跑掉。
+        /// 目标跑出 `LockMaxDistance` 或被柱子挡住时，锁定仍然挂在他身上 ——
+        /// 玩家看不见可以自己按切换键，但系统不许替他改目标。
+        /// </summary>
+        private bool IsStillLockable(IReadOnlyList<FighterSim> fighters, int selfIndex, int index)
+        {
+            if (index < 0 || index >= fighters.Count) return false;
+            if (index == selfIndex) return false;
+
+            FighterSim self = fighters[selfIndex];
+            FighterSim target = fighters[index];
+            if (target == null || !target.Alive) return false;
+            if (self.Team >= 0 && target.Team >= 0 && self.Team == target.Team) return false;
+
+            return true;
         }
 
         private static float Vec2Distance(Vec2 a, Vec2 b) => (b - a).Length;

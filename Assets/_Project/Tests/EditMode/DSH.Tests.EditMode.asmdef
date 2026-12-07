@@ -4,6 +4,8 @@
     "references": [
         "DSH.Simulation",
         "DSH.Presentation",
+        "DSH.InputLayer",
+        "Unity.InputSystem",
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner"
     ],

@@ -29,7 +29,7 @@ namespace DSH.Simulation
             get
             {
                 double frac = _accumNs / NsPerFrame;
-                frac -= Math.Floor(frac);
+                frac -= MechMath.Floor(frac);
                 return (float)frac;
             }
         }
@@ -40,7 +40,7 @@ namespace DSH.Simulation
             if (deltaSeconds < 0.0) deltaSeconds = 0.0;
             _accumNs += deltaSeconds * 1_000_000_000.0;
 
-            int target = (int)Math.Floor(_accumNs / NsPerFrame + FrameEpsilon);
+            int target = (int)MechMath.Floor(_accumNs / NsPerFrame + FrameEpsilon);
             int n = target - Tick;
             if (n <= 0) return 0;
 

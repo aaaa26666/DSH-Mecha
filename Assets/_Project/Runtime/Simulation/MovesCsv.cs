@@ -14,31 +14,32 @@ namespace DSH.Simulation
     }
 
     /// <summary>一行帧数据。字段与 docs/FRAMEDATA-SPEC（§5.1）一一对应。</summary>
-    public readonly struct MoveRow
+    [Serializable]
+    public struct MoveRow
     {
-        public readonly string Id;
-        public readonly string NameZh;
-        public readonly MoveType Type;
-        public readonly int Startup;
-        public readonly int Active;
-        public readonly int Recovery;
-        public readonly int CancelFrom;
-        public readonly string CancelTo;
-        public readonly int HitboxFrom;
-        public readonly int HitboxTo;
-        public readonly float HitboxReach;
-        public readonly float HitboxRadius;
-        public readonly float HitboxHeight;
-        public readonly int Damage;
-        public readonly int Hitstop;
-        public readonly int Stun;
-        public readonly int Down;
-        public readonly float Knockback;
-        public readonly int Ammo;
-        public readonly int Cooldown;
-        public readonly float BoostCost;
-        public readonly float BoostBurst;
-        public readonly bool LockTurn;
+        public string Id;
+        public string NameZh;
+        public MoveType Type;
+        public int Startup;
+        public int Active;
+        public int Recovery;
+        public int CancelFrom;
+        public string CancelTo;
+        public int HitboxFrom;
+        public int HitboxTo;
+        public float HitboxReach;
+        public float HitboxRadius;
+        public float HitboxHeight;
+        public int Damage;
+        public int Hitstop;
+        public int Stun;
+        public int Down;
+        public float Knockback;
+        public int Ammo;
+        public int Cooldown;
+        public float BoostCost;
+        public float BoostBurst;
+        public bool LockTurn;
 
         public MoveRow(string id, string nameZh, MoveType type, int startup, int active, int recovery,
                        int cancelFrom, string cancelTo, int hitboxFrom, int hitboxTo,

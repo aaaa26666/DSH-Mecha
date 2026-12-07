@@ -417,6 +417,11 @@ namespace DSH.Simulation
                 ? (cfg.LockCameraReferenceSeparation - separation) * cfg.LockCameraNearPullPerMeter
                 : 0f;
 
+            // 贴脸拉远要封顶：不封顶的话 BD 冲向目标会把镜头一路推开 4 米以上（"飞出去"），
+            // 越过目标后又立刻收回（"突然回正"）。上限见 SimConfig 的说明。
+            float pullCap = MechMath.Max(0f, cfg.LockCameraNearPullMax);
+            if (nearPull > pullCap) nearPull = pullCap;
+
             float distance = MechMath.Clamp(raw.Distance + nearPull,
                 cfg.LockCameraMinDistance, cfg.LockCameraMaxDistance);
 
@@ -447,6 +452,45 @@ namespace DSH.Simulation
 
             // 目标在下方 → 相机往上抬、往前压（本家 Near.LookDown = (1.0, 7.17, −2.17)）
             return CameraArm.Blend(n, RawArm(lookDown, cfg), -lookBlend);
+        }
+
+        // =====================================================================
+        // 跟随：极坐标
+        // =====================================================================
+
+        /// <summary>
+        /// **极坐标跟随的一步**：把相机相对锚点的水平偏移 `curRel` 朝 `desRel` 逼近，
+        /// 拆成"方位角"与"半径"两个量分别处理 —— 方位角指数逼近后再被 `maxTurnRadians` 卡住。
+        ///
+        /// 为什么不用直角插值（直接 lerp 两个点）：切目标、或者对手从身边绕到背后时，
+        /// "远离目标"的方向会**翻转 180°**，直角插值会让相机沿一条直线**穿过玩家身体**
+        /// （半径一路掉到 0 再涨回来）。极坐标是绕弧走，半径基本不变，构图不塌。
+        /// 这条差别在 `OrbitStepDoesNotCutThroughThePivot` 里被钉住了。
+        ///
+        /// 坐标口径：`Vec2` 的 (X, Y) 对应水平面上的两个轴，与 Unity 的 (x, z) 一一对应。
+        /// </summary>
+        public static Vec2 OrbitStep(Vec2 curRel, Vec2 desRel, float k, float maxTurnRadians)
+        {
+            float kk = MechMath.Clamp(k, 0f, 1f);
+
+            float curYaw = MechMath.Atan2(curRel.X, curRel.Y);
+            float desYaw = MechMath.Atan2(desRel.X, desRel.Y);
+            float delta = MechMath.DeltaAngle(curYaw, desYaw);
+
+            float turn = MechMath.Clamp(delta * kk, -maxTurnRadians, maxTurnRadians);
+            float yaw = curYaw + turn;
+
+            float radius = MechMath.Lerp(curRel.Length, desRel.Length, kk);
+
+            return new Vec2(radius * MechMath.Sin(yaw), radius * MechMath.Cos(yaw));
+        }
+
+        /// <summary>把目标方向从期望悬臂的坐标系转到实际悬臂，保留构型的侧移角。</summary>
+        public static Vec2 AimAlongOrbit(Vec2 aim, Vec2 plannedArm, Vec2 actualArm)
+        {
+            if (actualArm.SqrLength < 1e-8f || plannedArm.SqrLength < 1e-8f) return aim;
+            float yaw = MechMath.Atan2(actualArm.Y, actualArm.X) - MechMath.Atan2(plannedArm.Y, plannedArm.X);
+            return aim.Rotate(yaw);
         }
 
         // =====================================================================
@@ -488,33 +532,44 @@ namespace DSH.Simulation
             return -t * RollMaxFor(rigBlend, cfg);
         }
 
-        /// <summary>滚转跟随（限速逼近目标角）。冲刺中用它，速度由 CameraRollFollowDegreesPerSecond 给。</summary>
+        /// <summary>
+        /// 滚转跟随（冲刺中）：**指数逼近**目标角，时间常数 `CameraRollFollowTime`。
+        ///
+        /// 不用"限速逼近"（每帧最多走 X 度）：限速在启动瞬间速度从 0 直接跳到满速，
+        /// 观感是"镜头啪一下歪过去"。指数逼近的速度与距离成正比，起手自然、落位也不会过冲。
+        /// </summary>
         public static float RollFollowStep(float current, float target, float deltaSeconds, SimConfig cfg)
         {
             if (deltaSeconds <= 0f) return current;
-            return MoveTowards(current, target,
-                MechMath.Max(0f, cfg.CameraRollFollowDegreesPerSecond) * deltaSeconds);
+
+            float tau = MechMath.Max(0.001f, cfg.CameraRollFollowTime);
+            float k = 1f - MechMath.Exp(-deltaSeconds / tau);
+            return current + (target - current) * k;
         }
 
         /// <summary>
-        /// 滚转回正（冲刺结束后）。本家行为：先**延迟 0.165s**（保持那一刻的姿态），
-        /// 再在 **2 秒**内回到 0 —— 这一前一后就是"冲刺后的镜头惯性"。
+        /// 滚转回正（冲刺结束后）—— **幂等**：给定"冲刺结束那一刻的角度"，直接算出此刻应有的角度。
         ///
-        /// 回正速率取"当前角度 ÷ 剩余时间"，所以无论从几度开始，都恰好用满剩余时长归零。
+        /// 曲线用 smoothstep `t²(3−2t)`，两端导数都是 0：
+        ///   - 延迟期结束时**速度从 0 平滑起步**，不是"卡住不动、然后突然开始转"
+        ///   - 到点时时**速度平滑归零**，不是"转着转着咔一下停住"
+        ///
+        /// 旧实现是"延迟期完全不动 + 剩余时间线性回正"：两端都有一阶突变，
+        /// 上机反馈的"BD 落地后回正太突兀"就是它。线性还有个隐患 ——
+        /// 跨过终点那一帧直接 `return 0`，roll 会从一个非零值瞬间跳到 0。
+        ///
+        /// 幂等的好处：不依赖前一帧、不累积误差，掉帧也不会改变回正进度。
         /// </summary>
-        public static float RollRevertStep(float current, float deltaSeconds, float secondsSinceDashEnd,
-            SimConfig cfg)
+        public static float RollRevertAt(float rollAtDashEnd, float secondsSinceDashEnd, SimConfig cfg)
         {
-            if (deltaSeconds <= 0f) return current;
-            if (secondsSinceDashEnd < cfg.CameraRollRevertDelay) return current; // 延迟期：原地保持
+            float delay = cfg.CameraRollRevertDelay;
+            if (secondsSinceDashEnd <= delay) return rollAtDashEnd; // 延迟期：严格保持那一刻的姿态
 
             float duration = MechMath.Max(0.01f, cfg.CameraRollRevertDuration);
-            float active = secondsSinceDashEnd - cfg.CameraRollRevertDelay;
-            if (active >= duration) return 0f;
+            float t = MechMath.Clamp((secondsSinceDashEnd - delay) / duration, 0f, 1f);
 
-            float remain = duration - active;
-            float step = MechMath.Abs(current) / MechMath.Max(1e-4f, remain) * deltaSeconds;
-            return MoveTowards(current, 0f, step);
+            float w = t * t * (3f - 2f * t); // smoothstep
+            return rollAtDashEnd * (1f - w);
         }
 
         // =====================================================================
@@ -522,10 +577,24 @@ namespace DSH.Simulation
         // =====================================================================
 
         /// <summary>
+        /// 指数逼近（时间常数 `tau`）：`1 − e^(−dt/τ)`。滚转、垂直偏移、FOV 都用它，
+        /// 统一一处实现，免得每处各写一遍 `1 - exp(...)` 而参数口径不一致。
+        /// </summary>
+        public static float DampTowards(float current, float target, float deltaSeconds, float tau)
+        {
+            if (deltaSeconds <= 0f) return current;
+            float k = 1f - MechMath.Exp(-deltaSeconds / MechMath.Max(0.001f, tau));
+            return current + (target - current) * k;
+        }
+
+        /// <summary>
         /// 垂直速度 → 额外的镜头上抬量（米）。
         ///
         /// 本家 Near 的 Rise / Fall 都是 10（同向同量），**Far 的 Fall 是 15**（比 Rise 多一半）：
         /// 远距离下落时抬得更狠。单位未定，所以只按每 (m/s) 的比例缩放。
+        ///
+        /// ⚠ 这个量**必须再经一道时间平滑**才能用（见 `SimConfig.CameraRiseOffsetSmoothTime`）：
+        /// 落地瞬间 `VerticalSpeed` 被清零，这里会从 0.5~1.2m 一帧归零 —— 相机就会"砸下去"。
         /// </summary>
         public static float VerticalOffsetFor(float verticalSpeed, float rigBlend, SimConfig cfg)
         {

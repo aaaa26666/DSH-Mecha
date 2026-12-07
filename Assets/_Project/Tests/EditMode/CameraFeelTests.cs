@@ -12,6 +12,19 @@ namespace DSH.Tests.EditMode
     /// </summary>
     public class CameraFeelTests
     {
+        [TestCase(0f)]
+        [TestCase(1.57f)]
+        [TestCase(3.14159f)]
+        public void SwitchingLockKeepsAimAlignedWithTheMovingBoom(float angle)
+        {
+            Vec2 planned = new Vec2(-6f, 1f);
+            Vec2 aim = new Vec2(12f, 0f);
+            Vec2 actual = planned.Rotate(angle) * 0.8f;
+            Vec2 result = CameraFeel.AimAlongOrbit(aim, planned, actual);
+            Assert.Less((result - aim.Rotate(angle)).Length, 0.001f);
+            Assert.Less(Vec2.Dot(actual, result), 0f);
+        }
+
         private static SimConfig Config() => TestMovesets.Config();
 
         // ===== 六套机位构型：本家原值必须原样躺在常量里 =====
@@ -174,6 +187,24 @@ namespace DSH.Tests.EditMode
         }
 
         [Test]
+        public void NearPullIsCapped()
+        {
+            SimConfig cfg = Config();
+
+            // 贴脸拉远必须封顶：不封顶时 BD 冲向目标会把镜头一路推开 4.5 米（"飞出去"），
+            // 越过目标后又立刻收回（"突然回正"）。
+            CameraArm pointBlank = CameraFeel.ArmFor(0f, 0f, cfg);
+            CameraArm reference = CameraFeel.ArmFor(cfg.LockCameraReferenceSeparation, 0f, cfg);
+
+            float extra = pointBlank.Distance - reference.Distance;
+            Assert.Greater(extra, 0f, "贴脸时确实要比基准远（两人都要在画面里）");
+            Assert.LessOrEqual(extra, cfg.LockCameraNearPullMax + 1e-3f,
+                "但拉远的增量不许超过 LockCameraNearPullMax");
+            Assert.Less(pointBlank.Distance, cfg.LockCameraMaxDistance - 0.5f,
+                "贴脸的臂长应该明显低于最大值，而不是顶到上限");
+        }
+
+        [Test]
         public void MinimumDistanceIsNeverBroken()
         {
             SimConfig cfg = Config();
@@ -196,8 +227,12 @@ namespace DSH.Tests.EditMode
 
             Assert.Less(cfg.CameraFollowDampingVertical, horizontal,
                 "纵向阻尼 0.02 小于横向 0.05 = 跟得更紧：跳起来镜头不该追着往上飘");
-            Assert.AreEqual(0f, cfg.CameraLookAtDampingVertical, 0f,
-                "注视点纵向零延迟是本家原值 0.0，不许为了'平滑'加时间（加了就晃）");
+
+            // 注视点垂直：本家是 0（零延迟），我们偏离成 0.05 —— 但必须**仍然快于水平 0.1**
+            Assert.Greater(cfg.CameraLookAtDampingVertical, 0f,
+                "不能是 0：本项目有 BD 悬浮高度，落地时零延迟的注视点会砸镜头");
+            Assert.Less(cfg.CameraLookAtDampingVertical, cfg.CameraLookAtDampingHorizontal,
+                "但要明显快于水平（本家性质：纵向比横向跟得紧）");
         }
 
         [Test]
@@ -236,6 +271,91 @@ namespace DSH.Tests.EditMode
             Assert.AreEqual(CameraMoveTier.High, CameraFeel.TierFor(cfg.CameraTierHighSpeed + 0.1f, cfg));
         }
 
+        // ===== 落地时的垂直跳变 =====
+
+        /// <summary>
+        /// **落地那一刻的垂直偏移必须缓出**。
+        ///
+        /// 时间线：BD 保高 → 松手进 DashEnd 开始下落（VerticalSpeed 到 −5.6 m/s 左右）
+        /// → 落地瞬间 `OnLanded` 把 VerticalSpeed 清零。
+        /// 于是 `VerticalOffsetFor` 从 **0.56m 一帧归零**，而垂直阻尼只有 0.02s ——
+        /// 相机在不到两帧内往下砸近一米。这就是"BD 落地时突然回正"。
+        /// </summary>
+        [Test]
+        public void RiseOffsetFadesOutInsteadOfSnapping()
+        {
+            SimConfig cfg = Config();
+            float dt = 1f / MechMath.LogicFrameRate;
+
+            // 落地前：以 −5.6 m/s 下落时的抬升量
+            float falling = CameraFeel.VerticalOffsetFor(-5.6f, 0f, cfg);
+            Assert.Greater(falling, 0.4f, "前提：下落时确实有可观的抬升量");
+
+            // 落地：原始目标瞬间变 0，但平滑值一帧只能走一小段
+            float smoothed = CameraFeel.DampTowards(falling, 0f, dt, cfg.CameraRiseOffsetSmoothTime);
+            float dropOneFrame = falling - smoothed;
+
+            Assert.Less(dropOneFrame, falling * 0.2f,
+                "一帧最多降掉两成 —— 否则是砸下去，不是缓缓落座");
+            Assert.Greater(smoothed, 0f, "不会直接归零");
+
+            // 大约 0.18s 之后基本归位
+            float later = falling;
+            for (int i = 0; i < 11; i++) later = CameraFeel.DampTowards(later, 0f, dt, cfg.CameraRiseOffsetSmoothTime);
+            Assert.Less(later, falling * 0.4f, "11 帧（0.18s）后应已淡出大半");
+        }
+
+        // ===== 极坐标跟随 =====
+
+        /// <summary>
+        /// **绕弧走，不穿过极点**。这是移植同源项目极坐标跟随的全部理由。
+        ///
+        /// 场景：相机在玩家前方（+Z 10m），目标突然转到背后 —— 理想机位翻到 (−Z 10m)。
+        /// 直角插值会让相机沿直线穿过玩家（半径一路掉到 0）；极坐标是绕圆弧，半径基本不变。
+        /// </summary>
+        [Test]
+        public void OrbitStepDoesNotCutThroughThePivot()
+        {
+            var start = new Vec2(0f, 10f);    // 正前方 10m
+            var goal = new Vec2(0f, -10f);    // 正后方 10m（180° 翻转）
+
+            Vec2 step = CameraFeel.OrbitStep(start, goal, 0.3f, 1f);
+
+            Assert.Greater(step.Length, 9.5f,
+                "绕弧走时半径不该塌到中心（直角插值这一步会剩 4m，中途会穿过玩家）");
+            Assert.Less(step.Length, 10.5f, "半径也不该被放大");
+            Assert.Less(step.Y, 10f, "确实朝目标方向转了");
+        }
+
+        [Test]
+        public void OrbitStepRespectsTheYawSpeedLimit()
+        {
+            var start = new Vec2(0f, 10f);   // 方位角 0°（正前）
+            var goal = new Vec2(10f, 0f);    // 方位角 +90°
+            float perFrameDeg = 150f / 60f;  // 150°/s 在一帧里转过的**度数** = 2.5°
+            float maxTurn = MechMath.DegreesToRadians(perFrameDeg);
+
+            Vec2 step = CameraFeel.OrbitStep(start, goal, 1f, maxTurn);
+            float yaw = MechMath.RadiansToDegrees(MechMath.Atan2(step.X, step.Y));
+
+            Assert.AreEqual(perFrameDeg, yaw, 0.05f,
+                "k = 1（本该一步到位）时仍要被角速度上限卡住：一帧最多转 2.5°");
+        }
+
+        [Test]
+        public void OrbitStepConvergesToTheGoal()
+        {
+            var start = new Vec2(3f, 7f);
+            var goal = new Vec2(-4f, 2f);
+
+            Vec2 value = start;
+            float before = (value - goal).Length;
+            for (int i = 0; i < 200; i++) value = CameraFeel.OrbitStep(value, goal, 0.3f, 10f);
+
+            Assert.Less((value - goal).Length, 0.05f, "反复迭代应当收敛到目标偏移");
+            Assert.Less((value - goal).Length, before);
+        }
+
         // ===== 注视点权重 =====
 
         [Test]
@@ -264,14 +384,51 @@ namespace DSH.Tests.EditMode
         // ===== 滚转 =====
 
         [Test]
-        public void RollCapIsTenNearAndFiveFar()
+        public void RollCapStaysInsideOneDegree()
         {
             SimConfig cfg = Config();
 
-            Assert.AreEqual(10f, cfg.CameraRollMaxDegreesNear, 1e-4f, "本家 Near.ZRotate.MaxAngle = 10");
-            Assert.AreEqual(5f, cfg.CameraRollMaxDegreesFar, 1e-4f, "本家 Far.ZRotate.MaxAngle = 5");
-            Assert.AreEqual(10f, CameraFeel.RollMaxFor(0f, cfg), 1e-4f);
-            Assert.AreEqual(5f, CameraFeel.RollMaxFor(1f, cfg), 1e-4f);
+            // 同源项目（AuroraCircuit）的实测结论：主玩法镜头不滚，只有 Step 滚 ≈0.63°；
+            // 演出镜头的 bank 上限也被 clamp 在 ±3.5°。我们按"BD 比那边快"取 1.2° / 0.6°。
+            // ⚠ 这条断言是在**防回归**：之前取本家 ZRotate.MaxAngle = 10°，比那边大一个数量级，
+            //    结果无论怎么调回正曲线，滚转过程都肉眼可见（"突兀"、"落地还歪着"）。
+            Assert.LessOrEqual(cfg.CameraRollMaxDegreesNear, 2f, "近身滚转上限不许超过 2°");
+            Assert.LessOrEqual(cfg.CameraRollMaxDegreesFar, 1.5f, "远距更克制");
+            Assert.Greater(cfg.CameraRollMaxDegreesNear, cfg.CameraRollMaxDegreesFar, "近身比远距稍强");
+
+            Assert.AreEqual(cfg.CameraRollMaxDegreesNear, CameraFeel.RollMaxFor(0f, cfg), 1e-4f);
+            Assert.AreEqual(cfg.CameraRollMaxDegreesFar, CameraFeel.RollMaxFor(1f, cfg), 1e-4f);
+        }
+
+        [Test]
+        public void BoostFovKickIsBiggerThanStep()
+        {
+            SimConfig cfg = Config();
+            Assert.Greater(cfg.CameraFovKickBoost, cfg.CameraFovKickStep,
+                "冲刺的加速感强于 Step 的短促位移");
+            Assert.Greater(cfg.CameraFovKickBoost, 1f, "小了看不出速度感");
+            Assert.Less(cfg.CameraFovKickBoost, 6f, "大了会晕、也会破坏构图");
+            Assert.Greater(cfg.CameraFovKickTime, 0f);
+            Assert.Less(cfg.CameraFovKickTime, 0.2f, "冲击要跟得上，不能拖成慢变焦");
+
+            // 上升快、回落慢：单一时常数会让松手时画面"猛地一缩"
+            Assert.Greater(cfg.CameraFovKickFallTime, cfg.CameraFovKickTime * 1.5f,
+                "回落必须明显慢于上升，否则就是上机反馈的'又突然回正'");
+        }
+
+        [Test]
+        public void FocusTravelKeepsSomeLag()
+        {
+            SimConfig cfg = Config();
+
+            // 100% 硬跟 = 相机毫无滞后缓冲，BD 22 m/s 下画面速度感炸开（"飞出去"）。
+            // 但也不能太低，否则又回到"走路时相机掉队 6 米"的老毛病。
+            Assert.Greater(cfg.CameraFocusTravelScale, 0.6f, "跟太少就回到'相机掉队'");
+            Assert.Less(cfg.CameraFocusTravelScale, 1f, "跟太死就没有惯性缓冲");
+
+            // 单帧上限必须覆盖 BD 速度（22 m/s = 0.37 m/帧），否则正常冲刺就会被截断
+            Assert.Greater(cfg.CameraFocusTravelMaxPerFrame, 22f / 60f * 1.2f,
+                "上限至少要比 BD 一帧的位移留出余量，不然正常冲刺都在被限速");
         }
 
         [Test]
@@ -296,26 +453,104 @@ namespace DSH.Tests.EditMode
         {
             SimConfig cfg = Config();
             const float start = 9.8f;
+            float duration = cfg.CameraRollRevertDuration;
 
-            float held = CameraFeel.RollRevertStep(start, 1f / 60f, cfg.CameraRollRevertDelay * 0.5f, cfg);
+            float held = CameraFeel.RollRevertAt(start, cfg.CameraRollRevertDelay * 0.5f, cfg);
             Assert.AreEqual(start, held, 1e-4f, "延迟期内保持姿态：这一段就是冲刺后的镜头惯性");
 
-            float mid = CameraFeel.RollRevertStep(start, 1f / 60f, cfg.CameraRollRevertDelay + 1f, cfg);
+            float mid = CameraFeel.RollRevertAt(start, cfg.CameraRollRevertDelay + duration * 0.5f, cfg);
             Assert.Less(mid, start);
             Assert.Greater(mid, 0f);
 
-            float done = CameraFeel.RollRevertStep(start, 1f / 60f,
-                cfg.CameraRollRevertDelay + cfg.CameraRollRevertDuration, cfg);
-            Assert.AreEqual(0f, done, 1e-4f, "2 秒后必须完全回正");
+            float done = CameraFeel.RollRevertAt(start, cfg.CameraRollRevertDelay + duration, cfg);
+            Assert.AreEqual(0f, done, 1e-4f, "延迟 + 时长之后必须完全回正");
+        }
+
+        /// <summary>
+        /// **落地那一刻滚转应当已经基本归正**。
+        ///
+        /// 地面 BD 的时间线：冲刺结束 → 滑行段 `BoostDashEndFrames` → 落地。
+        /// 回正从"冲刺结束"开始计时，所以回正时长必须 ≤ 滑行段长度，
+        /// 否则落地时还歪着 —— 那正是上机反馈的"落地后镜头还歪着走一段"。
+        /// </summary>
+        [Test]
+        public void RollIsNearlySettledByTheTimeDashEndFinishes()
+        {
+            SimConfig cfg = Config();
+            const float start = 10f; // 近身构型的满滚转
+
+            float landingTime = cfg.BoostDashEndFrames / (float)MechMath.LogicFrameRate; // 0.8s：滑行段走完
+            float residual = CameraFeel.RollRevertAt(start, landingTime, cfg);
+
+            Assert.Less(residual, start * 0.15f,
+                "滑行段走完（≈落地那一刻）时滚转应已基本归正，不该带着大角度落地");
+            Assert.Greater(residual, 0f, "但也不许在落地前就转死 —— 那会显得僵");
+
+            // 再往后 0.2 秒应该彻底归零
+            Assert.AreEqual(0f, CameraFeel.RollRevertAt(start, landingTime + 0.2f, cfg), 1e-3f);
+        }
+
+        /// <summary>
+        /// 回正曲线两端必须是"缓起缓停"—— 这是"落地后回正太突兀"的直接修法。
+        ///
+        /// 旧实现（延迟期冻结 + 剩余时间线性）有两处一阶突变：
+        /// 延迟结束那一帧速度从 0 跳到满速；到点那一帧又从满速跳到 0。
+        /// 现在用 smoothstep `t²(3−2t)`，两端导数都是 0。
+        /// </summary>
+        [Test]
+        public void RollRevertStartsAndEndsGently()
+        {
+            SimConfig cfg = Config();
+            const float start = 10f;
+            float duration = cfg.CameraRollRevertDuration;
+            float delay = cfg.CameraRollRevertDelay;
+
+            // 刚过延迟：几乎还没动（缓起）
+            float justStarted = CameraFeel.RollRevertAt(start, delay + 0.01f, cfg);
+            Assert.Greater(justStarted, start * 0.98f,
+                "延迟刚结束时应几乎还没开始转 —— 不许'卡一下然后突然动起来'");
+
+            // 中点：走了一半左右（对称）
+            float mid = CameraFeel.RollRevertAt(start, delay + duration * 0.5f, cfg);
+            Assert.AreEqual(start * 0.5f, mid, start * 0.05f, "smoothstep 在中点正好过半");
+
+            // 快到点：几乎已经归零（缓停）
+            float nearEnd = CameraFeel.RollRevertAt(start, delay + duration * 0.99f, cfg);
+            Assert.Less(nearEnd, start * 0.01f,
+                "接近终点时应已几乎归零 —— 不许'转着转着咔一下停住'");
         }
 
         [Test]
-        public void RollFollowIsRateLimited()
+        public void RollRevertIsIdempotent()
         {
             SimConfig cfg = Config();
-            float step = CameraFeel.RollFollowStep(0f, 10f, 1f / 60f, cfg);
-            Assert.Greater(step, 0f);
-            Assert.Less(step, 10f, "一帧走不到目标：跟随是限速逼近，不是瞬切");
+            const float start = 8f;
+            float t = cfg.CameraRollRevertDelay + cfg.CameraRollRevertDuration * 0.4f;
+
+            // 同一时刻算两次必须一样：掉帧/重复调用不该改回正进度
+            Assert.AreEqual(CameraFeel.RollRevertAt(start, t, cfg), CameraFeel.RollRevertAt(start, t, cfg), 0f);
+
+            // 也会单调下降
+            float a = CameraFeel.RollRevertAt(start, t, cfg);
+            float b = CameraFeel.RollRevertAt(start, t + 0.1f, cfg);
+            Assert.LessOrEqual(b, a);
+        }
+
+        [Test]
+        public void RollFollowIsSmoothAndNeverOvershoots()
+        {
+            SimConfig cfg = Config();
+
+            float one = CameraFeel.RollFollowStep(0f, 10f, 1f / 60f, cfg);
+            Assert.Greater(one, 0f);
+            Assert.Less(one, 10f, "一帧走不到目标（指数逼近，不是瞬切）");
+            Assert.Greater(one, 1f, "但也不能慢得像没动：0.08s 时间常数下第一帧就该走掉一成以上");
+
+            // 逼近但不过冲
+            float value = 0f;
+            for (int i = 0; i < 120; i++) value = CameraFeel.RollFollowStep(value, 10f, 1f / 60f, cfg);
+            Assert.AreEqual(10f, value, 0.1f, "最终收敛到目标");
+            Assert.LessOrEqual(value, 10f + 1e-3f, "指数逼近不会过冲");
         }
 
         // ===== Rise / Fall =====

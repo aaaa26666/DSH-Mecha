@@ -151,7 +151,7 @@ namespace DSH.Tests.EditMode
             Assert.AreEqual(2, w.LockOf(0).TargetIndex, "方向型切换：按键 + 方向直接指向那一侧的目标");
         }
 
-        // ---------------------------------------------------------------- 丢失
+        // ---------------------------------------------------------------- 丢失（只有死亡）
 
         [Test]
         public void DeadTargetIsReplacedImmediately()
@@ -188,12 +188,12 @@ namespace DSH.Tests.EditMode
         }
 
         [Test]
-        public void FullyOccludedTargetIsDroppedOnlyAfterGrace()
+        public void FullyOccludedTargetKeepsTheLockForever()
         {
             SimConfig cfg = TestMovesets.Config();
             SimWorld w = World(cfg, 0f, new Vec2(12f, 0f), new Vec2(-12f, 0f));
 
-            // 柱子立在自己与目标之间，相机在身后 —— §5.4 的「完全遮挡」
+            // 柱子立在自己与目标之间，相机在身后 —— §5.4 意义上的「完全遮挡」
             var probe = new BoxOcclusionProbe(new[]
             {
                 LockObstacleBox.FromCenterSize(6f, 0f, 2f, 2f, 1.2f, 2.4f),
@@ -203,16 +203,14 @@ namespace DSH.Tests.EditMode
             w.Step(Inputs(Empty(0), 3), ctx);
             Assert.AreEqual(1, w.LockOf(0).TargetIndex);
 
-            for (int i = 0; i < cfg.LockOcclusionGraceFrames; i++)
-            {
-                w.Step(Inputs(Empty(1 + i), 3), ctx);
-                Assert.AreEqual(1, w.LockOf(0).TargetIndex,
-                    "宽限期内仍锁着（第 " + (i + 1) + " 帧）—— 走过柱子就换锁会变成疯切");
-            }
+            // 连续遮挡 3 秒（180 帧）：锁定必须一动不动
+            for (int i = 0; i < 180; i++) w.Step(Inputs(Empty(1 + i), 3), ctx);
 
-            w.Step(Inputs(Empty(50), 3), ctx);
-            Assert.AreEqual(2, w.LockOf(0).TargetIndex, "超过宽限帧数 → 判丢失 → 切下一目标（§5.4）");
-            Assert.AreEqual(1, w.LockOf(0).LossCount);
+            Assert.AreEqual(1, w.LockOf(0).TargetIndex,
+                "被完全挡住也保持锁定 —— 看不见不等于失去锁定，系统不许替玩家改目标");
+            Assert.Greater(w.LockOf(0).OccludedStreak, 100, "遮挡仍然逐帧统计（观测量）");
+            Assert.AreEqual(0, w.LockOf(0).LossCount, "遮挡不许触发自动切锁");
+            Assert.AreEqual(0, w.LockOf(0).SwitchCount, "遮挡也不是玩家切换");
         }
 
         [Test]
@@ -221,7 +219,7 @@ namespace DSH.Tests.EditMode
             SimConfig cfg = TestMovesets.Config();
             SimWorld w = World(cfg, 0f, new Vec2(12f, 0f), new Vec2(-12f, 0f));
 
-            // 柱子偏在一边：射线没命中 → 不算完全遮挡（§5.4「射线未命中的部分遮挡不丢」）
+            // 柱子偏在一边：射线没命中 → 不算完全遮挡
             var probe = new BoxOcclusionProbe(new[]
             {
                 LockObstacleBox.FromCenterSize(6f, 10f, 2f, 2f, 1.2f, 2.4f),
@@ -229,7 +227,7 @@ namespace DSH.Tests.EditMode
             var ctx = new LockContext(new Vec3(-10f, 0f, 1.2f), probe);
 
             w.Step(Inputs(Empty(0), 3), ctx);
-            for (int i = 0; i < cfg.LockOcclusionGraceFrames * 3; i++) w.Step(Inputs(Empty(1 + i), 3), ctx);
+            for (int i = 0; i < 180; i++) w.Step(Inputs(Empty(1 + i), 3), ctx);
 
             Assert.AreEqual(1, w.LockOf(0).TargetIndex, "只看得到一半也照样锁，不切");
             Assert.AreEqual(0, w.LockOf(0).OccludedStreak);
@@ -243,25 +241,113 @@ namespace DSH.Tests.EditMode
             SimWorld w = World(cfg, 0f, new Vec2(12f, 0f), new Vec2(-12f, 0f));
 
             w.Step(Inputs(Empty(0), 3));
-            for (int i = 0; i < cfg.LockOcclusionGraceFrames * 3; i++) w.Step(Inputs(Empty(1 + i), 3));
+            for (int i = 0; i < 180; i++) w.Step(Inputs(Empty(1 + i), 3));
 
             Assert.AreEqual(1, w.LockOf(0).TargetIndex, "没有遮挡探针就不做遮挡判定（单测/无柱场地）");
+            Assert.AreEqual(0, w.LockOf(0).OccludedStreak);
+        }
+
+        [Test]
+        public void TargetRunningBeyondMaxDistanceKeepsTheLock()
+        {
+            SimConfig cfg = TestMovesets.Config();
+            SimWorld w = World(cfg, 0f, new Vec2(12f, 0f), new Vec2(-12f, 0f));
+            w.Step(Inputs(Empty(0), 3));
+            Assert.AreEqual(1, w.LockOf(0).TargetIndex);
+
+            // 把它搬到锁定距离之外（远离 3 倍阈值）
+            w.Fighters[1].PlaceAt(new Vec2(cfg.LockMaxDistance * 3f, 0f), 0f, 3.14159265f);
+            for (int i = 0; i < 60; i++) w.Step(Inputs(Empty(1 + i), 3));
+
+            Assert.AreEqual(1, w.LockOf(0).TargetIndex,
+                "目标跑远也不脱锁：超出候选距离只影响'能不能被选上'，不影响'已经锁住的'");
+            Assert.AreEqual(0, w.LockOf(0).LossCount);
+        }
+
+        [Test]
+        public void NothingButDeathChangesTheTargetOnItsOwn()
+        {
+            SimConfig cfg = TestMovesets.Config();
+            SimWorld w = World(cfg, 0f, new Vec2(12f, 0f), new Vec2(-12f, 0f));
+
+            // 一路挡住 + 一路把目标挪来挪去，但玩家一帧都不按切换键
+            var probe = new BoxOcclusionProbe(new[]
+            {
+                LockObstacleBox.FromCenterSize(6f, 0f, 2f, 2f, 1.2f, 2.4f),
+            });
+            var ctx = new LockContext(new Vec3(-10f, 0f, 1.2f), probe);
+
+            w.Step(Inputs(Empty(0), 3), ctx);
+            int locked = w.LockOf(0).TargetIndex;
+            Assert.AreEqual(1, locked);
+
+            for (int i = 0; i < 200; i++)
+            {
+                if (i == 50) w.Fighters[2].PlaceAt(new Vec2(4f, 0f), 0f, 0f);   // 另一个目标贴到脸上
+                if (i == 100) w.Fighters[1].PlaceAt(new Vec2(40f, 0f), 0f, 0f);
+                w.Step(Inputs(Empty(1 + i), 3), ctx);
+                Assert.AreEqual(locked, w.LockOf(0).TargetIndex,
+                    "第 " + i + " 帧：没有任何输入，目标却自己变了 —— 自动切锁必须被禁止");
+            }
+
+            Assert.AreEqual(0, w.LockOf(0).LossCount);
+
+            // 唯一允许的那一条：目标死亡
+            w.Fighters[1].MarkDefeated();
+            w.Step(Inputs(Empty(500), 3), ctx);
+            Assert.AreEqual(2, w.LockOf(0).TargetIndex, "死亡后切到仍存活的敌方");
+            Assert.AreEqual(1, w.LockOf(0).LossCount);
         }
 
         // ---------------------------------------------------------------- 朝向 / 移动坐标系
 
         [Test]
-        public void LockedFighterTurnsToTheTargetEvenWhenIdle()
+        public void LockedFighterKeepsItsFacingWhileIdle()
         {
             SimConfig cfg = TestMovesets.Config();
             SimWorld w = World(cfg, 3.14159265f, new Vec2(12f, 0f)); // 玩家初始背对目标
 
-            w.Step(Inputs(Empty(0), 2));
-            for (int i = 0; i < 10; i++) w.Step(Inputs(Empty(1 + i), 2));
+            for (int i = 0; i < 40; i++) w.Step(Inputs(Empty(i), 2));
 
             FighterSim player = w.Fighters[0];
-            Assert.Less(Math.Abs(MechMath.DeltaAngle(player.Facing, 0f)), 1e-3f,
-                "锁定期间站着不动也要把身体收到瞄准轴上（不是瞬转，30°/帧 收过来的）");
+            Assert.AreEqual(3.14159265f, player.Facing, 1e-3f,
+                "静止时不该被锁定拧过去 —— 落地后视角被强行拽向敌人就是这个（需求变更，见 PROCESS v4.3）");
+        }
+
+        [Test]
+        public void LockedFighterTurnsToTheTargetOnceItMoves()
+        {
+            SimConfig cfg = TestMovesets.Config();
+            SimWorld w = World(cfg, 3.14159265f, new Vec2(12f, 0f));
+
+            for (int i = 0; i < 40; i++) w.Step(Inputs(TestMovesets.Frame(i, moveY: 1), 2));
+
+            FighterSim player = w.Fighters[0];
+            Assert.Less(Math.Abs(MechMath.DeltaAngle(player.Facing, 0f)), 0.05f,
+                "一旦有方向输入，锁定仍把机身收向瞄准轴（30°/帧，不是瞬转）");
+        }
+
+        [Test]
+        public void LandingDoesNotSnapTheBodyBackToTheTarget()
+        {
+            // 侧移 BD → 松手滑行 → 落地。落地后站着不动，机身应保持落地那一刻的朝向：
+            // 不因为"锁定还开着"就自己拧回对手（那是"一落地视角就被甩到敌人身上"的来源）。
+            SimConfig cfg = TestMovesets.Config();
+            SimWorld w = World(cfg, 0f, new Vec2(0f, 12f));
+            FighterSim player = w.Fighters[0];
+
+            for (int i = 0; i < 3; i++)
+                w.Step(Inputs(TestMovesets.Frame(i,
+                    i == 0 ? InputButtons.Boost : InputButtons.None, InputButtons.Boost, -1, 0), 2));
+            for (int i = 3; i < 130; i++) w.Step(Inputs(Empty(i), 2));
+
+            Assert.AreEqual(FighterState.Idle, player.State, "130 帧后应已过 BD 与着地硬直");
+            float landed = player.Facing;
+
+            for (int i = 130; i < 200; i++) w.Step(Inputs(Empty(i), 2));
+
+            Assert.AreEqual(landed, player.Facing, 1e-3f,
+                "落地后静止不动，朝向应保持 —— 不该被锁定自己拧向对手（PROCESS v4.3）");
         }
 
         [Test]

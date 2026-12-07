@@ -49,12 +49,19 @@ namespace DSH.Tests.EditMode
         [Test]
         public void BoostDashEndsWhenBoostIsReleased()
         {
-            FighterSim f = NewFighter(out _);
+            FighterSim f = NewFighter(out SimConfig cfg);
             f.Tick(Press(0, InputButtons.Boost));
             Assert.AreEqual(FighterState.BoostDash, f.State);
 
+            // 起手段（20F）内松手不会结束：那是"喷出去"的主体，短按也要走完
+            for (int i = 0; i < cfg.BoostDashStartFrames; i++)
+            {
+                if (f.State != FighterState.BoostDash) break;
+                f.Tick(Hold(f.ElapsedFrames, InputButtons.Boost));
+            }
+
             Idle(f); // 松手
-            Assert.AreNotEqual(FighterState.BoostDash, f.State, "松开 Boost 即结束滑行");
+            Assert.AreNotEqual(FighterState.BoostDash, f.State, "起手段走完之后松开 Boost 即结束");
 
             int guard = 0;
             while (f.State != FighterState.Idle && guard++ < 300) Idle(f);
@@ -100,6 +107,13 @@ namespace DSH.Tests.EditMode
 
             f.Tick(Press(f.ElapsedFrames, InputButtons.Boost)); // 空中 BD
             Assert.AreEqual(FighterState.BoostDash, f.State);
+
+            // 起手段走完再松手（短按不会提前结束）
+            for (int i = 0; i < cfg.BoostDashStartFrames; i++)
+            {
+                if (f.State != FighterState.BoostDash) break;
+                f.Tick(Hold(f.ElapsedFrames, InputButtons.Boost));
+            }
 
             Idle(f); // 松开 → BD 结束
             Assert.AreNotEqual(FighterState.BoostDash, f.State);
@@ -157,8 +171,8 @@ namespace DSH.Tests.EditMode
             }
 
             Assert.AreEqual(FighterState.Idle, f.State);
-            Assert.GreaterOrEqual(stunTicks, cfg.LandingStunShortFrames - 2, "满槽落地硬直约 20F");
-            Assert.LessOrEqual(stunTicks, cfg.LandingStunShortFrames + 2);
+            Assert.GreaterOrEqual(stunTicks, cfg.LandingStunMinFrames - 2, "满槽落地硬直 20F（青着地）");
+            Assert.LessOrEqual(stunTicks, cfg.LandingStunMinFrames + 2);
         }
 
         [Test]
@@ -259,16 +273,18 @@ namespace DSH.Tests.EditMode
         [Test]
         public void JumpDuringBoostDashTurnsLiftIntoAirJump()
         {
-            FighterSim f = NewFighter(out _);
+            FighterSim f = NewFighter(out SimConfig cfg);
             f.PlaceAt(Vec2.Zero, 20f, 0f); // 放到空中，避免贴地 BD 结束就走落地流程
 
             f.Tick(Press(f.ElapsedFrames, InputButtons.Boost));
             Assert.AreEqual(FighterState.BoostDash, f.State);
 
+            float dashSpeed = f.Velocity.Length;
             f.Tick(Press(f.ElapsedFrames, InputButtons.Jump));
 
             Assert.AreEqual(FighterState.Jump, f.State, "BD 中按跳直接转上升（空中任何时候都算）");
-            Assert.AreEqual(0f, f.Velocity.Length, 1e-3f, "水平推进速度清零，不会横着飘");
+            Assert.AreEqual(dashSpeed * cfg.AirBoostDashInheritScale, f.Velocity.Length, 0.5f,
+                "BD 的横向惯性**保留**（2026-12-06 改）：清零会变成原地拔高，冲量白给");
         }
 
         [Test]
@@ -545,9 +561,9 @@ namespace DSH.Tests.EditMode
                 if (f.State == FighterState.Land) { sawLand = true; landTicks++; }
             }
 
-            Assert.IsTrue(sawLand, "BD 结束必须接着地硬直（本家 26F/28F/42F）");
-            Assert.GreaterOrEqual(landTicks, 24, "余量充足时着地硬直约 26F");
-            Assert.LessOrEqual(landTicks, 28);
+            Assert.IsTrue(sawLand, "BD 结束必须接着地硬直（20F / 26F / 28F / 42F）");
+            Assert.GreaterOrEqual(landTicks, 18, "余量充足时着地硬直 20F（青着地）");
+            Assert.LessOrEqual(landTicks, 22);
             Assert.AreEqual(FighterState.Idle, f.State, "硬直结束后可以行动");
             Assert.IsTrue(f.Boost.IsFull, "S5.2：着地瞬间全满");
         }

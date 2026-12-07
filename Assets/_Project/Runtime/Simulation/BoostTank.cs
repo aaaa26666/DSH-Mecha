@@ -30,6 +30,13 @@ namespace DSH.Simulation
         /// <summary>单次 Step 成本。</summary>
         public float StepCost { get; }
 
+        /// <summary>
+        /// 按住 BD 的巡航速率（槽/秒），**按本机 Cost 分档**：
+        /// `(满槽 − 本机 BD 起手成本) ÷ (4.3×60 − 12 帧)`。
+        /// 所以不同 Cost 的机体"按住到过热"的总时长一致（≈4.3 秒），但每秒速率不同。
+        /// </summary>
+        public float BoostDashSustainPerSecond { get; }
+
         public BoostTank(SimConfig cfg, int characterMilliCost)
         {
             _cfg = cfg;
@@ -37,6 +44,7 @@ namespace DSH.Simulation
             Current = Max;
             BoostDashCost = cfg.BaseBoostDashCost(characterMilliCost);
             StepCost = cfg.StepCostFor(BoostDashCost);
+            BoostDashSustainPerSecond = cfg.BoostSustainPerSecond(characterMilliCost);
         }
 
         public bool IsFull => Current >= Max - SimConfig.Epsilon;
