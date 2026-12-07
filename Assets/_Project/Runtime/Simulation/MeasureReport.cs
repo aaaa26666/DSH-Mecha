@@ -59,7 +59,7 @@ namespace DSH.Simulation
             var world = new SimWorld(cfg);
             FighterSim player = world.AddFighter(moves, CharacterMilliCost, Vec2.Zero, 0f);
             FighterSim dummy = world.AddFighter(moves, CharacterMilliCost,
-                new Vec2(StartSeparationMeters, 0f), (float)System.Math.PI);
+                new Vec2(StartSeparationMeters, 0f), MechMath.Pi);
 
             var rows = new List<MeasureRow>();
             var last = new MeasureRow(-1, -1, (FighterState)(-1), -1, -1, -1);

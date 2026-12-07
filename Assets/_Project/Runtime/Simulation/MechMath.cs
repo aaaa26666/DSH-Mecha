@@ -74,6 +74,7 @@ namespace DSH.Simulation
         /// <summary>自然指数。做指数逼近（`1 − e^(−dt/τ)`）时用，比线性限速少一次速度突变。</summary>
         public static float Exp(float v) => (float)Math.Exp(v);
 
+        public const float Pi = 3.14159265358979323846f;
         public const float DegToRad = 0.017453292519943295f;
         public const float RadToDeg = 57.29577951308232f;
 
