@@ -267,7 +267,6 @@ namespace DSH.Tests.EditMode
             Assert.IsFalse(BoostDashQuantizer.ResetsBodyTurn(FighterState.Idle), "落地待机应保持朝向");
             Assert.IsFalse(BoostDashQuantizer.ResetsBodyTurn(FighterState.Walk), "走位应保持朝向");
             Assert.IsFalse(BoostDashQuantizer.ResetsBodyTurn(FighterState.Boost), "地面加速应保持朝向");
-            Assert.IsFalse(BoostDashQuantizer.ResetsBodyTurn(FighterState.Step), "Step 应保持朝向");
             Assert.IsFalse(BoostDashQuantizer.ResetsBodyTurn(FighterState.Jump), "跳跃应保持朝向");
             Assert.IsFalse(BoostDashQuantizer.ResetsBodyTurn(FighterState.Fall), "下落应保持朝向");
             Assert.IsFalse(BoostDashQuantizer.ResetsBodyTurn(FighterState.Land), "着地硬直应保持朝向");
@@ -279,6 +278,7 @@ namespace DSH.Tests.EditMode
             Assert.IsTrue(BoostDashQuantizer.ResetsBodyTurn(FighterState.Attack), "射击/格斗必须回正");
             Assert.IsTrue(BoostDashQuantizer.ResetsBodyTurn(FighterState.Guard), "防御必须回正");
             Assert.IsTrue(BoostDashQuantizer.ResetsBodyTurn(FighterState.Awaken), "觉醒必须回正");
+            Assert.IsTrue(BoostDashQuantizer.ResetsBodyTurn(FighterState.Step), "Step 必须先强制回正面向锁定目标");
         }
 
         [Test]

@@ -63,23 +63,23 @@ namespace DSH.Tests.EditMode
             fighter.Tick(PressWithStick(0, InputButtons.Boost, 0, 1));
             HoldThroughDashStartup(fighter, cfg);
             Idle(fighter);
-            int groundedSlideFrames = 0;
+            int landedFrames = 0;
             float offset = 0f;
             for (int i = 0; i <= cfg.BoostDashEndFrames; i++)
             {
                 float desired = CameraFeel.VerticalOffsetFor(fighter.VerticalSpeed, 1f, cfg);
                 float next = CameraFeel.DampTowards(offset, desired, MechMath.SecondsPerFrame, cfg.CameraRiseOffsetSmoothTime);
-                if (fighter.State == FighterState.DashEnd && fighter.Height == 0f)
+                if (fighter.State == FighterState.Land && fighter.Height == 0f)
                 {
-                    groundedSlideFrames++;
-                    Assert.AreEqual(0f, fighter.VerticalSpeed, "Ground contact must stop the fall during the coast.");
+                    landedFrames++;
+                    Assert.AreEqual(0f, fighter.VerticalSpeed, "Ground contact must stop the fall at touchdown.");
                     Assert.LessOrEqual(next, offset, "The camera lift must decay from first contact.");
                 }
                 offset = next;
                 Idle(fighter);
             }
-            Assert.Greater(groundedSlideFrames, 1);
-            Assert.AreEqual(FighterState.Land, fighter.State);
+            Assert.Greater(landedFrames, 1);
+            Assert.IsTrue(fighter.State == FighterState.Land || fighter.State == FighterState.Idle);
         }
 
         private static void AssertDir(Vec2 stick, float reference, StepDir expected)
@@ -283,7 +283,7 @@ namespace DSH.Tests.EditMode
         }
 
         [Test]
-        public void GroundDashEndSlidesBeforeLandingStun()
+        public void GroundDashEndLandsImmediatelyOnTouchdown()
         {
             FighterSim f = NewFighter(out SimConfig cfg);
             f.Tick(PressWithStick(0, InputButtons.Boost, 0, 0));
@@ -295,8 +295,9 @@ namespace DSH.Tests.EditMode
             int frames = 0;
             while (f.State == FighterState.DashEnd && frames < 200) { Idle(f); frames++; }
 
-            Assert.AreEqual(FighterState.Land, f.State, "滑行段走完才进着地硬直（不是一松手就硬直）");
-            Assert.GreaterOrEqual(frames, cfg.BoostDashEndFrames - 2);
+            Assert.AreEqual(FighterState.Land, f.State, "低空 DashEnd 触地瞬间立刻转入着地硬直，不在地面拖完 48F 滑行");
+            Assert.Greater(frames, 0, "松手后仍有短暂下坠减速过渡（约 8F），不是 0 帧瞬停");
+            Assert.Less(frames, 16, "0.35m 悬浮高度下坠触地应远短于空中 48F 收尾段");
 
             int stun = 0;
             while (f.State == FighterState.Land && stun < 200) { Idle(f); stun++; }
@@ -438,6 +439,22 @@ namespace DSH.Tests.EditMode
         }
 
         [Test]
+        public void BoostDashCanBeCancelledDirectlyIntoStep()
+        {
+            FighterSim f = NewFighter(out _, height: 10f);
+            f.Tick(PressWithStick(0, InputButtons.Boost, 0, 1));
+            Assert.AreEqual(FighterState.BoostDash, f.State);
+
+            // BD 推进中按住 Boost 同时双击右侧方向 → 直接用 Step 取消 BD
+            f.Tick(HoldWithStick(1, InputButtons.Boost, 1, 0));
+            f.Tick(HoldWithStick(2, InputButtons.Boost, 0, 0));
+            f.Tick(HoldWithStick(3, InputButtons.Boost, 1, 0));
+
+            Assert.AreEqual(FighterState.Step, f.State, "BD 中双击方向必须能直接用 Step 取消");
+            Assert.IsTrue(f.Invulnerable, "Step 取消起手应带无敌帧");
+        }
+
+        [Test]
         public void CancelTablePinsTheReverseEngineeredOpenings()
         {
             // 表里的百分比就是本家 exitTime 的逻辑等价物（0.0 = 立即可切、0.9 = 末尾才切）。
@@ -445,6 +462,7 @@ namespace DSH.Tests.EditMode
             Assert.AreEqual(0.00f, CancelTable.OpenAtFor(FighterState.BoostDash, CancelTag.BoostDash), 1e-4f);
             Assert.AreEqual(0.05f, CancelTable.OpenAtFor(FighterState.BoostDash, CancelTag.Shoot), 1e-4f);
             Assert.AreEqual(0.50f, CancelTable.OpenAtFor(FighterState.BoostDash, CancelTag.Melee), 1e-4f);
+            Assert.AreEqual(0.00f, CancelTable.OpenAtFor(FighterState.BoostDash, CancelTag.Step), 1e-4f);
             Assert.AreEqual(0.00f, CancelTable.OpenAtFor(FighterState.Step, CancelTag.BoostDash), 1e-4f);
             Assert.AreEqual(-1f, CancelTable.OpenAtFor(FighterState.Hitstun, CancelTag.BoostDash), 1e-4f,
                 "受击不可取消（本家规则 8：openAt 1.0 等于不开）");

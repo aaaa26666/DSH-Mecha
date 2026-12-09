@@ -26,6 +26,11 @@ namespace DSH.Presentation
 
         [SerializeField] private FrameDataAsset importedMoves;
 
+        [SerializeField, Tooltip("玩家（0 号机体）专属帧数据 CSV（如 hibiki/moves.csv）；未挂时回退使用 movesCsv。")]
+        private TextAsset playerMovesCsv;
+
+        [SerializeField] private FrameDataAsset playerImportedMoves;
+
         [SerializeField, Tooltip("机体 Cost（毫点刻度）：1500 / 2000 / 2500 / 3000")]
         private int characterMilliCost = 2000;
 
@@ -101,7 +106,14 @@ namespace DSH.Presentation
             return _world.Fighters[index];
         }
 
-        private void Awake() => Build();
+        public event System.Action<ProjectileEvent> OnProjectileEvent;
+
+        private void Awake()
+        {
+            Build();
+            if (GetComponent<ProjectileVfxManager>() == null)
+                gameObject.AddComponent<ProjectileVfxManager>();
+        }
 
         private void Build()
         {
@@ -144,14 +156,17 @@ namespace DSH.Presentation
         private SimWorld CreateTrainingWorld()
         {
             var cfg = new SimConfig();
-            MoveSet set = BuildMoveset();
+            MoveSet commonSet = BuildMoveset();
+            MoveSet playerSet = HasPlayerOverrideMoves()
+                ? BuildMovesetFrom(playerImportedMoves, playerMovesCsv)
+                : commonSet;
 
             var world = new SimWorld(cfg);
-            world.AddFighter(set, characterMilliCost, Vec2.Zero, 0f, 0);
+            world.AddFighter(playerSet, characterMilliCost, Vec2.Zero, 0f, 0);
 
             // 靶子沿 +X 排开：12m / 20m / 28m（灰盒里都在正前，够测切换）
             for (int i = 0; i < Mathf.Max(0, dummyCount); i++)
-                world.AddFighter(set, characterMilliCost, new Vec2(12f + 8f * i, 0f), Mathf.PI, 1);
+                world.AddFighter(commonSet, characterMilliCost, new Vec2(12f + 8f * i, 0f), Mathf.PI, 1);
 
             if (enableLockOn) world.EnableLockOn();
             return world;
@@ -181,16 +196,20 @@ namespace DSH.Presentation
             return null;
         }
 
-        private MoveSet BuildMoveset()
+        private bool HasPlayerOverrideMoves() => playerImportedMoves != null || playerMovesCsv != null;
+
+        private MoveSet BuildMoveset() => BuildMovesetFrom(importedMoves, movesCsv);
+
+        private static MoveSet BuildMovesetFrom(FrameDataAsset imported, TextAsset csv)
         {
-            if (importedMoves != null) return importedMoves.CreateMoveSet();
-            if (movesCsv == null)
+            if (imported != null) return imported.CreateMoveSet();
+            if (csv == null)
             {
                 Debug.LogError("[DSH] 未挂帧数据 CSV。用 `DSH/帧数据/生成 CSV 模板` 造一份，拖进这个字段。");
                 return new MoveSet(null);
             }
 
-            MovesParseResult result = MovesCsv.Parse(movesCsv.text);
+            MovesParseResult result = MovesCsv.Parse(csv.text);
             if (!result.Ok)
             {
                 foreach (CsvError e in result.Errors) Debug.LogError("[DSH] 帧数据错误 " + e);
@@ -198,6 +217,14 @@ namespace DSH.Presentation
             }
             return new MoveSet(result.Rows);
         }
+
+#if UNITY_EDITOR
+        public void SetPlayerFrameData(TextAsset csv, FrameDataAsset imported)
+        {
+            playerMovesCsv = csv;
+            playerImportedMoves = imported;
+        }
+#endif
 
         private void Update()
         {
@@ -224,7 +251,16 @@ namespace DSH.Presentation
             var context = BuildLockContext();
             if (Replay != null) Replay.RecordStep(_world, _frameInputs, context);
             else _world.Step(_frameInputs, context);
+            DispatchProjectileEvents();
             _clock.Advance();
+        }
+
+        private void DispatchProjectileEvents()
+        {
+            if (OnProjectileEvent == null || _world == null) return;
+            IReadOnlyList<ProjectileEvent> events = _world.LastProjectileEvents;
+            for (int i = 0; i < events.Count; i++)
+                OnProjectileEvent.Invoke(events[i]);
         }
 
         /// <summary>单步推进一帧（调试用；判定与帧数据对拍时用得到）。</summary>

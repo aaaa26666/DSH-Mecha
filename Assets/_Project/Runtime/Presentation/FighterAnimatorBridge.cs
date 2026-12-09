@@ -28,9 +28,14 @@ namespace DSH.Presentation
         public const string ClipAwaken = "act_common_awaken";
         public const string ClipShoot = "act_br_shoot";
         public const string ClipSlash = "act_bs_slash";
+        public const string ClipHibikiMainGround = "act_hibiki_main_ground";
+        public const string ClipHibikiMainAir = "act_hibiki_main_air";
+        public const string ClipHibikiIdle = "act_hibiki_idle";
 
         [SerializeField] private FighterView fighterView;
         [SerializeField] private Animator animator;
+        [SerializeField, Tooltip("可选：角色专属待机剪辑名（留空时，若当前 Avatar 属于 Hibiki 且控制器含 act_hibiki_idle 则自动使用）")]
+        private string idleClipOverride = "";
         [SerializeField, Tooltip("水平速度超过该阈值（m/s）时 Walk 状态切为 Run 表现动画")]
         private float runSpeedThreshold = 5.5f;
         [SerializeField, Range(0.01f, 0.25f)]
@@ -99,7 +104,7 @@ namespace DSH.Presentation
             switch (sim.State)
             {
                 case FighterState.Idle:
-                    return ClipIdle;
+                    return ResolveIdleClipName();
 
                 case FighterState.Walk:
                     return sim.Velocity.Length >= runSpeedThreshold ? ClipRun : ClipWalk;
@@ -159,12 +164,37 @@ namespace DSH.Presentation
                         forceRestart = true;
                         _lastMoveInstance = move;
                     }
+                    if (move != null && move.Row.Id == "hibiki_main")
+                    {
+                        return sim.Grounded ? ClipHibikiMainGround : ClipHibikiMainAir;
+                    }
                     bool isMelee = move != null && move.Row.Type == MoveType.Melee;
                     return isMelee ? ClipSlash : ClipShoot;
 
                 default:
-                    return ClipIdle;
+                    return ResolveIdleClipName();
             }
+        }
+
+        private string ResolveIdleClipName()
+        {
+            if (!string.IsNullOrEmpty(idleClipOverride) && HasAnimatorState(idleClipOverride))
+                return idleClipOverride;
+
+            if (animator != null && animator.avatar != null &&
+                animator.avatar.name.IndexOf("hibiki", System.StringComparison.OrdinalIgnoreCase) >= 0 &&
+                HasAnimatorState(ClipHibikiIdle))
+            {
+                return ClipHibikiIdle;
+            }
+
+            return ClipIdle;
+        }
+
+        private bool HasAnimatorState(string stateName)
+        {
+            if (animator == null) return false;
+            return animator.HasState(0, Animator.StringToHash(stateName));
         }
     }
 }

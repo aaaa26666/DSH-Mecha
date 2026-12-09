@@ -43,8 +43,8 @@ namespace DSH.Presentation
         [SerializeField, Min(0.01f), Tooltip("姿态前倾/侧倾的平滑时间常数（秒）")]
         private float leanSmoothTime = 0.08f;
 
-        [SerializeField, Range(0.75f, 1f), Tooltip("着地硬直期的下蹲压低比例（视觉重量感）")]
-        private float landingCrouchScaleY = 0.86f;
+        [SerializeField, Range(0.75f, 1f), Tooltip("无骨骼动画占位体的着地硬直压低比例（有 Animator 播放 act_common_land 时自动禁用，避免与骨骼下蹲叠加过重）")]
+        private float landingCrouchScaleY = 1f;
 
         private FighterSim _sim;
 
@@ -69,6 +69,7 @@ namespace DSH.Presentation
         private float _turnVelocity;           // 临界阻尼用：当前角速度（度/秒）
         private bool _hasHeldFacing;           // 是否已有保持中的朝向（用武装会解除）
         private float _crouchScale = 1f;
+        private bool _hasAnimator;
 
         // G2-6 干净运行辨识度：纯表现层残影/闪光计时器（不回写模拟层 C1）
         private int _prevHitsLanded;
@@ -78,6 +79,7 @@ namespace DSH.Presentation
         private float _beamTimer;
         private float _beamLength = 12f;
         private float _beamHeight = 1.4f;
+        private bool _beamIsSonicWave;
         private Vector3 _beamLocalDir = Vector3.forward;
         private float _hitFlashTimer;
         private Color _hitFlashColor = Color.yellow;
@@ -94,6 +96,7 @@ namespace DSH.Presentation
         {
             _baseScale = transform.localScale;
             _body = GetComponentsInChildren<Renderer>();
+            _hasAnimator = GetComponentInChildren<Animator>() != null;
             _tint = new MaterialPropertyBlock();
             _vfxTint = new MaterialPropertyBlock();
             _vfxMaterial = CreateUnlitVfxMaterial();
@@ -208,11 +211,21 @@ namespace DSH.Presentation
             }
             else if (BoostDashQuantizer.ResetsBodyTurn(_sim.State))
             {
-                // 用武装 → 回正并解除保持
-                BoostDashQuantizer.CriticalDampTurn(
-                    ref _heldFacingDeg, ref _turnVelocity,
-                    MechMath.RadiansToDegrees(facing),
-                    walkTurnResponseSeconds, dt);
+                // 用武装 / 防御 / 觉醒 / Step → 回正并解除保持；
+                // Step 要求起手瞬间强制面向锁定目标再执行闪避，直接同步朝向并清角速度避免残留侧倾。
+                float targetDeg = MechMath.RadiansToDegrees(facing);
+                if (_sim.State == FighterState.Step)
+                {
+                    _heldFacingDeg = targetDeg;
+                    _turnVelocity = 0f;
+                }
+                else
+                {
+                    BoostDashQuantizer.CriticalDampTurn(
+                        ref _heldFacingDeg, ref _turnVelocity,
+                        targetDeg,
+                        walkTurnResponseSeconds, dt);
+                }
                 _hasHeldFacing = false;
             }
             // 其余状态：保持不动。角速度必须归零 ——
@@ -273,7 +286,7 @@ namespace DSH.Presentation
 
             _leanPitch += (targetPitch - _leanPitch) * k;
             _leanRoll += (targetRoll - _leanRoll) * k;
-            float targetCrouch = _sim.State == FighterState.Land ? landingCrouchScaleY : 1f;
+            float targetCrouch = (_sim.State == FighterState.Land && !_hasAnimator) ? landingCrouchScaleY : 1f;
             _crouchScale += (targetCrouch - _crouchScale) * k;
 
             transform.position = new Vector3(foot.X, foot.Z, foot.Y);
@@ -314,7 +327,8 @@ namespace DSH.Presentation
 
             MoveRuntime move = _sim.State == FighterState.Attack ? _sim.Move : null;
             bool swing = move != null && move.HasHitbox;
-            bool rangedSwing = swing && move.Row.Type == MoveType.Ranged;
+            // 独立飞行弹丸（如 hibiki_main）由 ProjectileVfxManager 接管视觉，不再画旧直条激光柱
+            bool rangedSwing = swing && move.Row.Type == MoveType.Ranged && !move.Row.IsProjectile;
             bool meleeSwing = swing && move.Row.Type == MoveType.Melee;
 
             // 近战刀光（空挥=青白，命中停顿/命中瞬间=亮金）
@@ -336,6 +350,7 @@ namespace DSH.Presentation
                 _beamTimer = BeamFadeDuration;
                 _beamLength = move.Row.HitboxReach;
                 _beamHeight = move.Row.HitboxHeight;
+                _beamIsSonicWave = move.Row.Id == "hibiki_main";
                 _beamLocalDir = Vector3.forward;
                 if (driver != null && driver.Ready && move.Row.LockTurn)
                 {
@@ -361,12 +376,17 @@ namespace DSH.Presentation
                 _beamTrail.gameObject.SetActive(t > 0.01f);
                 if (t > 0.01f)
                 {
-                    float thickness = Mathf.Lerp(0.03f, 0.16f, t);
+                    float thickness = _beamIsSonicWave
+                        ? Mathf.Lerp(0.08f, 0.34f, t)
+                        : Mathf.Lerp(0.03f, 0.16f, t);
                     Vector3 muzzleLocal = new Vector3(0f, _beamHeight, 0f);
                     _beamTrail.localPosition = muzzleLocal + _beamLocalDir * (_beamLength * 0.5f);
                     _beamTrail.localRotation = Quaternion.LookRotation(_beamLocalDir, Vector3.up);
                     _beamTrail.localScale = new Vector3(thickness, thickness, _beamLength);
-                    SetVfxColor(_beamRenderer, Color.Lerp(new Color(1f, 0.45f, 0.85f, 1f), new Color(1f, 0.95f, 0.45f, 1f), t));
+                    Color trailColor = _beamIsSonicWave
+                        ? Color.Lerp(new Color(1f, 0.62f, 0.10f, 1f), new Color(1f, 0.96f, 0.45f, 1f), t)
+                        : Color.Lerp(new Color(1f, 0.45f, 0.85f, 1f), new Color(1f, 0.95f, 0.45f, 1f), t);
+                    SetVfxColor(_beamRenderer, trailColor);
                 }
             }
             else if (_beamTrail.gameObject.activeSelf)

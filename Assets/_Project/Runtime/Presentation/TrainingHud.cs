@@ -245,6 +245,19 @@ namespace DSH.Presentation
                 y = Line(ref y, lh, "move -");
             }
 
+            if (p.Moves != null)
+            {
+                for (int i = 0; i < p.Moves.Rows.Count; i++)
+                {
+                    MoveRow mr = p.Moves.Rows[i];
+                    if (mr.Ammo <= 0) continue;
+                    string reloadInfo = mr.Reload > 0
+                        ? "  reload " + p.ReloadProgressOf(mr.Id) + "/" + mr.Reload + "F"
+                        : "";
+                    y = Line(ref y, lh, "ammo " + mr.Id + "  " + p.AmmoOf(mr.Id) + "/" + mr.Ammo + reloadInfo);
+                }
+            }
+
             y = Line(ref y, lh, "-- dummy (F2): " + driver.CurrentDummyMode + " --");
             y = Line(ref y, lh, "state " + (d == null ? "-" : FighterStates.ToDisplayName(d.State)
                                  + "  boost " + d.Boost.Current.ToString("0.0")));
