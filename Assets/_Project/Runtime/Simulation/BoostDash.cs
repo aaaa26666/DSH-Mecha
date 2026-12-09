@@ -108,6 +108,163 @@ namespace DSH.Simulation
             dir == StepDir.Right || dir == StepDir.BackRight || dir == StepDir.ForwardRight;
 
         /// <summary>
+        /// 侧身系数（表现层用，**不参与判定**，`C1`/`C4`）。
+        ///
+        /// 返回 −1 = 向机体**右**侧身，+1 = 向机体**左**侧身，0 = 不侧身。
+        /// 斜向取 0.7 而不是满值：前左/后左这类方向，观感上"主要还在往前飞"，
+        /// 侧身给满会让机体看起来像在横向平移而不是斜冲。
+        ///
+        /// 这里的左右必须和 `StepDir` 的定义一致（+90° = 左，见枚举注释）。
+        /// 符号错了不会编译报错，只会让"向左 BD 却向右歪"，由 `BoostDashTests` 钉着。
+        /// </summary>
+        public static float LateralSign(StepDir dir)
+        {
+            switch (dir)
+            {
+                case StepDir.Left:
+                case StepDir.ForwardLeft:
+                case StepDir.BackLeft:
+                    return 1f;
+                case StepDir.Right:
+                case StepDir.ForwardRight:
+                case StepDir.BackRight:
+                    return -1f;
+                default:
+                    return 0f; // Forward / Back：前后方向不侧身
+            }
+        }
+
+        /// <summary>
+        /// 纵向系数（表现层用，**不参与判定**）：+1 = 朝前（前倾），−1 = 朝后（后仰），0 = 纯侧向。
+        ///
+        /// 后 BD 时给负值是必要的：机体仍在往后退，但身体若还保持前倾，
+        /// 观感就成了"脸朝前、身子往前扑、人却在后退"，与速度方向打架。
+        /// </summary>
+        public static float ForwardSign(StepDir dir)
+        {
+            switch (dir)
+            {
+                case StepDir.Forward:
+                    return 1f;
+                case StepDir.ForwardLeft:
+                case StepDir.ForwardRight:
+                    return 0.7f;
+                case StepDir.BackLeft:
+                case StepDir.BackRight:
+                    return -0.7f;
+                case StepDir.Back:
+                    return -1f;
+                default:
+                    return 0f; // Left / Right：纯侧向
+            }
+        }
+
+        /// <summary>
+        /// BD 时模型朝向跟随输入方向的**每帧转角上限**（度）。表现层用，不参与判定（`C1`/`C4`）。
+        ///
+        /// 语义（需求原话）：**BD 时模型的朝向永远朝着输入的方向**。
+        /// 按住 BD 持续喷射、摇杆从"前"扫到"左"再扫到"后"，朝向就按这个速率**平滑跟随**过去，
+        /// 于是观感是「前 → 左 → 后」的连续转身，而不是离散跳档。
+        ///
+        /// 注意这里没有"累积"概念：目标就是**当前输入方向**，中间怎么扫过去由转向速率限制决定。
+        /// 上一版做成"每次 BD 叠 90° + 保持到出招"是错的 —— 那不是跟随输入，而是自己造了一个朝向状态。
+        ///
+        /// `turnRateDegreesPerFrame` 传模拟层实际用的转向速率即可（`_dashFacing` 用的那个，
+        /// 见 `SimConfig.BoostTurnDegreesPerFrame`），保证表现与模拟同步、不会一个先到一个后到。
+        /// </summary>
+        public static float FollowTurnTowards(float currentDegrees, float targetDegrees, float turnRateDegreesPerFrame)
+        {
+            float delta = NormalizeTurn(targetDegrees - currentDegrees);
+            if (turnRateDegreesPerFrame <= 0f) return targetDegrees;
+
+            float step = MechMath.Clamp(delta, -turnRateDegreesPerFrame, turnRateDegreesPerFrame);
+            return NormalizeTurn(currentDegrees + step);
+        }
+
+        /// <summary>
+        /// **临界阻尼**平滑转角（表现层用，`C1`/`C4`）：返回新的角速度（度/秒）。
+        ///
+        /// 为什么单靠 `FollowTurnTowards`（定速限幅）仍然"硬"：
+        ///   定速跟随在距目标还远时也只会以恒定角速度直线逼近，到位那一帧**骤然停住**。
+        ///   从 0 起步是瞬间满速、到目标瞬间归零 —— 两端都不连续，观感就是"喀"一下。
+        ///   这跟转向快慢无关，调速率只是把"喀"的时长改了，改不掉那两处速度突变。
+        ///
+        /// 临界阻尼则同时解掉两端：起步从 0 角速度**加速**、接近目标**自然减速**、且不过冲。
+        ///
+        /// `snapEpsilonDegrees`：残余角小于该值时直接吸附到目标并把角速度清零。
+        ///   临界阻尼的收敛是**指数尾巴** —— 理论上永远逼近但到不了。
+        ///   实测响应 0.13s 时，前 12 帧已转掉 146°，可 146°→180° 要再花 40+ 帧慢慢爬。
+        ///   那 40 帧观感是"最后一点卡住不动"，所以必须给一个可见的收尾阈值。
+        ///   取默认 0.5°：此时视觉上已经对齐，吸附不会被看出来。
+        /// </summary>
+        public static void CriticalDampTurn(
+            ref float angleDegrees, ref float angularVelocityDegPerSecond,
+            float targetDegrees, float responseSeconds, float dtSeconds,
+            float snapEpsilonDegrees = 0.5f)
+        {
+            if (dtSeconds <= 0f) return;
+
+            float err = NormalizeTurn(targetDegrees - angleDegrees);
+            if (MechMath.Abs(err) <= snapEpsilonDegrees)
+            {
+                angleDegrees = NormalizeTurn(targetDegrees);
+                angularVelocityDegPerSecond = 0f;
+                return;
+            }
+
+            float omega = responseSeconds > 0f ? 2f / responseSeconds : 40f;
+
+            float denom = 1f + 2f * omega * dtSeconds + omega * omega * dtSeconds * dtSeconds;
+            float newVel = (angularVelocityDegPerSecond + omega * omega * err * dtSeconds) / denom;
+
+            float newAngle = angleDegrees + newVel * dtSeconds;
+
+            angleDegrees = NormalizeTurn(newAngle);
+            angularVelocityDegPerSecond = newVel;
+        }
+
+        /// <summary>
+        /// 瞬变判据：本帧角速度相对"理论上该有的速度"是否已经慢到可以收尾。
+        /// 用于把"看起来还在动"和"已经稳住"分开（测试与调试输出用）。
+        /// </summary>
+        public static float RemainingAngleDegrees(float currentDegrees, float targetDegrees) =>
+            MechMath.Abs(NormalizeTurn(targetDegrees - currentDegrees));
+
+        /// <summary>
+        /// 把累积转角折回 [−180, 180]。
+        ///
+        /// 注意保留 ±180 的**原始符号**：+180 与 −180 是同一个朝向，但"从左转过去"和"从右转过去"
+        /// 是两条不同的路径，符号丢了会让吸附结果与转向历史脱节（右旋半圈却报成 +180）。
+        /// 所以这里用"逐次减/加 360 直到落进区间"，而不是 `while (t > 180) t -= 360`
+        /// 那种会把 −180 推成 +180 的写法。
+        /// </summary>
+        public static float NormalizeTurn(float turnDegrees)
+        {
+            float t = turnDegrees;
+            while (t > 180f) t -= 360f;
+            while (t < -180f) t += 360f;
+            return t;
+        }
+
+        /// <summary>
+        /// 该状态是否"正在用武装"—— 用武装时模型朝向**回正到面向敌人**。
+        ///
+        /// 语义（需求原话）：BD 的朝向要一直保持，"直到使用武装或者下一个 BD 改变当前的朝向"。
+        /// 所以这个判定就是"保持"的解除条件之一。
+        ///
+        /// 覆盖射击 / 格斗（`Attack`）、防御（`Guard`）与觉醒（`Awaken`）：
+        /// 这三类都是"朝敌人做动作"，机身还扭着就会看着像打歪。
+        /// 如果只想让攻击回正、防御保持背对，把 `Guard` 那一行删掉即可（可调项，不影响其它逻辑）。
+        ///
+        /// **移动类（Idle / Walk / Jump / Fall / Step / BD 本身）不算** ——
+        /// 它们正是"保持朝向"要覆盖的场景。
+        /// </summary>
+        public static bool ResetsBodyTurn(FighterState state) =>
+            state == FighterState.Attack
+            || state == FighterState.Guard
+            || state == FighterState.Awaken;
+
+        /// <summary>
         /// 选动画方向组（本家 `ResolveGroup` 原样搬过来，9 组一一对应）。
         /// 前后由 Step 方向本身表达，所以只做左右二分 + 无输入三态。
         /// </summary>

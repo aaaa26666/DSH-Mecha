@@ -28,6 +28,18 @@ namespace DSH.Presentation
         [SerializeField, Range(0f, 35f), Tooltip("横向 BD / Step 时的机身侧倾上限（度）")]
         private float maxLateralBankDegrees = 24f;
 
+        [SerializeField, Range(0.02f, 0.6f), Tooltip("BD 时模型朝向的响应时间（秒）—— 临界阻尼，越小越快")]
+        private float boostDashTurnResponseSeconds = 0.13f;
+
+        [SerializeField, Range(0.02f, 0.6f), Tooltip("走路时模型朝向的响应时间（秒）")]
+        private float walkTurnResponseSeconds = 0.11f;
+
+        [SerializeField, Range(0f, 30f), Tooltip("转身时的侧倾（banking）上限（度）—— 让转身有重心，不像转盘硬转")]
+        private float maxTurnBankDegrees = 14f;
+
+        [SerializeField, Min(1f), Tooltip("转身角速度达到这个值（度/秒）时侧倾给满")]
+        private float turnBankFullSpeedDegPerSec = 420f;
+
         [SerializeField, Min(0.01f), Tooltip("姿态前倾/侧倾的平滑时间常数（秒）")]
         private float leanSmoothTime = 0.08f;
 
@@ -53,6 +65,9 @@ namespace DSH.Presentation
         private Vector3 _baseScale = Vector3.one;
         private float _leanPitch;
         private float _leanRoll;
+        private float _heldFacingDeg;          // BD/走路期间跟随输入得到的朝向，之后继续沿用
+        private float _turnVelocity;           // 临界阻尼用：当前角速度（度/秒）
+        private bool _hasHeldFacing;           // 是否已有保持中的朝向（用武装会解除）
         private float _crouchScale = 1f;
 
         // G2-6 干净运行辨识度：纯表现层残影/闪光计时器（不回写模拟层 C1）
@@ -151,11 +166,82 @@ namespace DSH.Presentation
                 : new Vec3(_sim.Position.X, _sim.Position.Y, _sim.Height);
             float facing = useInterp ? driver.InterpolatedFacing(resolvedIndex) : _sim.Facing;
 
-            float yaw = YawFromFacing(facing);
-            Quaternion baseRotation = Quaternion.Euler(0f, yaw, 0f);
-
-            // 视觉姿态：EXVS2IB 相机保持 0° 水平，速度感与重量感由机身前倾/侧倾与落地微蹲表达
+            // 视觉姿态：EXVS2IB 相机保持 0° 水平，速度感与重量感由机身俯仰/侧倾与落地微蹲表达
             float dt = Time.deltaTime;
+
+            // 模型朝向：跟着**输入方向**走，BD 结束后保持，用武装才回正。
+            //
+            // 走向由**临界阻尼**驱动（`CriticalDampTurn`），不是定速限幅：
+            //   定速限幅在远距离以恒定角速度直线逼近，到目标那一帧骤然停住 ——
+            //   起步瞬间满速、到位瞬间归零，两端都不连续，观感就是"喀"一下（这就是"还是硬"）。
+            //   临界阻尼起步从 0 角速度加速、接近时自然减速、且不过冲。
+            //   调速率只能改"喀"的时长，改不掉那两处速度突变，所以本批换了驱动方式。
+            //
+            // 四种情形分开处理，顺序有意义：
+            //   1. BD 中：目标 = `_sim.DashFacing`
+            //   2. 走路/地面加速且有速度：目标 = 速度方向
+            //      （不能用 `_sim.Facing` —— 锁定期它挂着 `LockHoldsFacing`，会把人固定朝敌人）
+            //   3. 用武装（`ResetsBodyTurn`）：回正到 `_sim.Facing`，解除保持
+            //   4. 其余（Idle / Jump / Fall 等无输入）：保持 `_heldFacingDeg`，不回落到 `_sim.Facing`
+            bool inBoostDash = FighterStates.IsDashLike(_sim.State);
+            bool movingOnGround = (_sim.State == FighterState.Walk || _sim.State == FighterState.Boost)
+                                  && _sim.Velocity.SqrLength > 0.01f;
+
+            if (inBoostDash)
+            {
+                if (!_hasHeldFacing) _heldFacingDeg = MechMath.RadiansToDegrees(facing);
+                BoostDashQuantizer.CriticalDampTurn(
+                    ref _heldFacingDeg, ref _turnVelocity,
+                    MechMath.RadiansToDegrees(_sim.DashFacing),
+                    boostDashTurnResponseSeconds, dt);
+                _hasHeldFacing = true;
+            }
+            else if (movingOnGround)
+            {
+                // 走路也跟输入方向（需求：走路要跟随输入方向改朝向）
+                if (!_hasHeldFacing) _heldFacingDeg = MechMath.RadiansToDegrees(facing);
+                BoostDashQuantizer.CriticalDampTurn(
+                    ref _heldFacingDeg, ref _turnVelocity,
+                    MechMath.RadiansToDegrees(MechMath.Atan2(_sim.Velocity.Y, _sim.Velocity.X)),
+                    walkTurnResponseSeconds, dt);
+                _hasHeldFacing = true;
+            }
+            else if (BoostDashQuantizer.ResetsBodyTurn(_sim.State))
+            {
+                // 用武装 → 回正并解除保持
+                BoostDashQuantizer.CriticalDampTurn(
+                    ref _heldFacingDeg, ref _turnVelocity,
+                    MechMath.RadiansToDegrees(facing),
+                    walkTurnResponseSeconds, dt);
+                _hasHeldFacing = false;
+            }
+            // 其余状态：保持不动。角速度必须归零 ——
+            // 否则下次起步会带着上一次的残余角速度，反而生出一下"窜动"。
+            else
+            {
+                _turnVelocity = 0f;
+            }
+
+            float bodyFacingDeg = _hasHeldFacing ? _heldFacingDeg : MechMath.RadiansToDegrees(facing);
+            Quaternion turnedRotation = Quaternion.Euler(0f, YawFromFacing(MechMath.DegreesToRadians(bodyFacingDeg)), 0f);
+
+            // 转身侧倾（banking）：转身时给一点横滚，让动作有重心。
+            //
+            // 为什么必须加：只把 Y 轴 yaw 硬转，机体像**绕脚底原地旋转的转盘** ——
+            // 那是"硬"观感的主要来源，比转向速率影响更大。
+            // 真人/机体转身会先把重心压向转身方向（banking），视觉上才"化"得开。
+            //
+            // 取当前角速度（`_turnVelocity`）而不是目标朝向差：角速度本身就是"正在转多快"，
+            // 用它做侧倾能自然做到"起步渐入、到位渐出"，不需要额外曲线。
+            float turnBank = 0f;
+            if (maxTurnBankDegrees > 0f && turnBankFullSpeedDegPerSec > 0f)
+            {
+                float speedRatio = MechMath.Clamp(_turnVelocity / turnBankFullSpeedDegPerSec, -1f, 1f);
+                turnBank = speedRatio * maxTurnBankDegrees;
+            }
+
+            // 俯仰/侧倾要相对**转身后的机身坐标系**算：身体已经朝冲刺方向了，
+            // 那么速度在它自己坐标系里就主要是"前进"，该表达成前倾而不是横向侧倾。
             float targetPitch = 0f;
             float targetRoll = 0f;
             bool airborneOrDash = _sim.State == FighterState.BoostDash
@@ -166,7 +252,7 @@ namespace DSH.Presentation
             if (airborneOrDash)
             {
                 Vector3 worldVel = new Vector3(_sim.Velocity.X, 0f, _sim.Velocity.Y);
-                Vector3 localVel = Quaternion.Inverse(baseRotation) * worldVel;
+                Vector3 localVel = Quaternion.Inverse(turnedRotation) * worldVel;
                 float refSpeed = driver != null && driver.Ready && driver.World.Config.BoostSpeed > 1f
                     ? driver.World.Config.BoostSpeed
                     : 22f;
@@ -174,15 +260,24 @@ namespace DSH.Presentation
                 targetRoll = -Mathf.Clamp(localVel.x / refSpeed, -1f, 1f) * maxLateralBankDegrees;
             }
 
+            // 后向分量：把前倾翻成后仰（身体跟着走，别出现"脸朝前却往后飞"）
+            if (inBoostDash)
+            {
+                float forwardSign = BoostDashQuantizer.ForwardSign(_sim.DashDirection);
+                if (forwardSign < 0f)
+                    targetPitch = forwardSign * Mathf.Abs(targetPitch > 0f ? targetPitch : maxForwardLeanDegrees * 0.6f);
+            }
+
+            // 俯仰/侧倾/下蹲的平滑系数（朝向是另一套逻辑，见上面 FollowTurnTowards）
             float k = dt > 0f ? 1f - Mathf.Exp(-dt / Mathf.Max(0.01f, leanSmoothTime)) : 1f;
+
             _leanPitch += (targetPitch - _leanPitch) * k;
             _leanRoll += (targetRoll - _leanRoll) * k;
-
             float targetCrouch = _sim.State == FighterState.Land ? landingCrouchScaleY : 1f;
             _crouchScale += (targetCrouch - _crouchScale) * k;
 
             transform.position = new Vector3(foot.X, foot.Z, foot.Y);
-            transform.rotation = baseRotation * Quaternion.Euler(_leanPitch, 0f, _leanRoll);
+            transform.rotation = turnedRotation * Quaternion.Euler(_leanPitch, 0f, _leanRoll + turnBank);
             transform.localScale = new Vector3(_baseScale.x, _baseScale.y * _crouchScale, _baseScale.z);
 
             if (!_countersInitialized)

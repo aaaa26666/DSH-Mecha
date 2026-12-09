@@ -37,6 +37,9 @@ docs/captures/*.mp4
 docs/captures/*.mov
 docs/captures/*.mkv
 
+# ─── 动画姿态出图（诊断产物，可随时用 DSH/美术/8 重生成，不入库）──
+docs/captures/anim-poses/
+
 # ─── 本次会话的临时下载/脚本残留 ────────────────────────────────
 /dl-*.ps1
 /*.log

@@ -1,0 +1,132 @@
+#if UNITY_EDITOR
+using System.Collections.Generic;
+using System.IO;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.Animations;
+using UnityEngine;
+using DSH.Presentation;
+
+namespace DSH.Tests.EditMode
+{
+    /// <summary>
+    /// 动作来源守卫（GM-2 / GM-7 前置约束）：
+    ///   角色状态机的全部动画必须来自同骨架自制动作（anim_common_locomotion.fbx）与 UniMate 同骨架生成动作，
+    ///   严禁任何第三方动捕素材（Mixamo / X_Bot_*）回流进产线。
+    ///   一旦有人把动捕 FBX 放回工程或接进控制器，本测试直接失败。
+    /// </summary>
+    public class AnimationSourceGuardTests
+    {
+        private const string CommonDir = "Assets/_Project/Art/Animations/Common";
+        private const string UniMateDir = "Assets/_Project/Art/Animations/Common/UniMate";
+        private const string ControllerPath = "Assets/_Project/Art/Animations/Common/ac_common_fighter.controller";
+
+        private static readonly string[] BannedPathFragments =
+        {
+            "Mixamo",
+            "X_Bot_",
+            "mixamo",
+        };
+
+        [Test]
+        public void NoMotionCaptureAssetsExistInProject()
+        {
+            Assert.IsFalse(AssetDatabase.IsValidFolder("Assets/_Project/Art/Animations/Mixamo"),
+                "已决定彻底放弃动捕：Assets/_Project/Art/Animations/Mixamo 不得存在。");
+
+            string[] guids = AssetDatabase.FindAssets("t:AnimationClip", new[] { "Assets/_Project/Art" });
+            foreach (string guid in guids)
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                foreach (string banned in BannedPathFragments)
+                {
+                    Assert.IsFalse(path.Contains(banned),
+                        "动捕素材回流：" + path + "（禁止 " + banned + "）");
+                }
+            }
+        }
+
+        [Test]
+        public void AllControllerClipsComeFromSelfAuthoredOrUniMateSources()
+        {
+            AnimatorController controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(ControllerPath);
+            Assert.IsNotNull(controller, "必须存在共享控制器：" + ControllerPath);
+
+            var clips = new List<AnimationClip>();
+            AnimatorStateMachine sm = controller.layers[0].stateMachine;
+            foreach (ChildAnimatorState child in sm.states)
+            {
+                AnimationClip clip = child.state.motion as AnimationClip;
+                Assert.IsNotNull(clip, "状态 " + child.state.name + " 必须绑定 AnimationClip");
+                clips.Add(clip);
+            }
+
+            Assert.Greater(clips.Count, 0, "控制器内必须有动画状态槽");
+
+            foreach (AnimationClip clip in clips)
+            {
+                string path = AssetDatabase.GetAssetPath(clip);
+                Assert.IsTrue(
+                    path.StartsWith(CommonDir),
+                    "状态槽 " + clip.name + " 的剪辑来源必须在 " + CommonDir + " 内，实际：" + path);
+
+                foreach (string banned in BannedPathFragments)
+                {
+                    Assert.IsFalse(path.Contains(banned),
+                        "状态槽 " + clip.name + " 引用了动捕素材：" + path);
+                }
+
+                if (path.StartsWith(UniMateDir))
+                {
+                    Assert.IsTrue(File.Exists(path),
+                        "UniMate 剪辑文件必须真实存在：" + path);
+                }
+            }
+        }
+
+        [Test]
+        public void NoAnimatorStateTransitionsAddedToController()
+        {
+            AnimatorController controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(ControllerPath);
+            Assert.IsNotNull(controller);
+
+            AnimatorStateMachine sm = controller.layers[0].stateMachine;
+            Assert.AreEqual(0, sm.anyStateTransitions.Length,
+                "C4：Animator 只做表现，禁止 AnyState 逻辑转移");
+            Assert.AreEqual(0, sm.entryTransitions.Length,
+                "C4：禁止 Entry 连线，状态由 FighterAnimatorBridge 直接 CrossFade");
+
+            foreach (ChildAnimatorState child in sm.states)
+            {
+                Assert.AreEqual(0, child.state.transitions.Length,
+                    "C4：状态 " + child.state.name + " 禁止携带逻辑转移线");
+            }
+        }
+
+        [Test]
+        public void EveryBridgeClipConstantHasAControllerState()
+        {
+            AnimatorController controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(ControllerPath);
+            Assert.IsNotNull(controller);
+
+            var stateNames = new HashSet<string>();
+            foreach (ChildAnimatorState child in controller.layers[0].stateMachine.states)
+                stateNames.Add(child.state.name);
+
+            string[] required =
+            {
+                FighterAnimatorBridge.ClipIdle, FighterAnimatorBridge.ClipWalk, FighterAnimatorBridge.ClipRun,
+                FighterAnimatorBridge.ClipBoost, FighterAnimatorBridge.ClipStep, FighterAnimatorBridge.ClipJump,
+                FighterAnimatorBridge.ClipFall, FighterAnimatorBridge.ClipLand, FighterAnimatorBridge.ClipHit,
+                FighterAnimatorBridge.ClipHitstun, FighterAnimatorBridge.ClipDown, FighterAnimatorBridge.ClipGetUp,
+                FighterAnimatorBridge.ClipGuard, FighterAnimatorBridge.ClipAwaken, FighterAnimatorBridge.ClipShoot,
+                FighterAnimatorBridge.ClipSlash,
+            };
+
+            foreach (string name in required)
+                Assert.IsTrue(stateNames.Contains(name),
+                    "FighterAnimatorBridge 会请求状态 " + name + "，但控制器内无此槽位（运行时会静默失败）");
+        }
+    }
+}
+#endif
