@@ -29,6 +29,10 @@ namespace DSH.Editor
         public const string AnimDir = "Assets/_Project/Art/Animations/Common";
         public const string AnimFbxPath = AnimDir + "/anim_common_locomotion.fbx";
         public const string UniMateDir = AnimDir + "/UniMate";
+        public const string HibikiAnimDir = "Assets/_Project/Art/Animations/Hibiki";
+        public const string HibikiMainAnimFbxPath = HibikiAnimDir + "/anim_hibiki_main.fbx";
+        public const string HibikiIdleAnimFbxPath = HibikiAnimDir + "/anim_hibiki_idle.fbx";
+        public const string HibikiMovesCsvPath = "Assets/_Project/Data/framedata/hibiki/moves.csv";
         public const string ControllerPath = AnimDir + "/ac_common_fighter.controller";
 
         public const string ProbeRoot = "Assets/_Project/Art/Characters/RetargetProbe";
@@ -62,6 +66,7 @@ namespace DSH.Editor
         private static readonly HashSet<string> LoopingClips = new HashSet<string>
         {
             FighterAnimatorBridge.ClipIdle,
+            FighterAnimatorBridge.ClipHibikiIdle,
             FighterAnimatorBridge.ClipWalk,
             FighterAnimatorBridge.ClipRun,
             FighterAnimatorBridge.ClipBoost,
@@ -96,6 +101,7 @@ namespace DSH.Editor
 
             if (!ConfigureCommonAnimationsFbx(hibikiAvatar)) return;
             ConfigureUniMateAnimationsIfPresent();
+            ConfigureHibikiMoveAnimationsIfPresent(hibikiAvatar);
             if (!ConfigureRetargetProbeAssets()) return;
 
             AnimatorController controller = BuildZeroTransitionController();
@@ -325,6 +331,29 @@ namespace DSH.Editor
                 }
             }
 
+            if (File.Exists(HibikiMainAnimFbxPath))
+            {
+                foreach (Object obj in AssetDatabase.LoadAllAssetsAtPath(HibikiMainAnimFbxPath))
+                {
+                    if (obj is AnimationClip hClip && !hClip.name.StartsWith("__preview__") && !hClip.name.Contains("0_TPose"))
+                    {
+                        dict[hClip.name] = hClip;
+                    }
+                }
+            }
+
+            if (File.Exists(HibikiIdleAnimFbxPath))
+            {
+                foreach (Object obj in AssetDatabase.LoadAllAssetsAtPath(HibikiIdleAnimFbxPath))
+                {
+                    if (obj is AnimationClip idleClip && !idleClip.name.StartsWith("__preview__"))
+                    {
+                        dict[FighterAnimatorBridge.ClipHibikiIdle] = idleClip;
+                        break;
+                    }
+                }
+            }
+
             // UniMate 生成的动作按状态槽覆盖同名剪辑。
             // 覆盖前必须过姿态体检：UniMate 有一批输出是"蹲着/缩着"的坏姿态
             // （实测 idle 头顶 0.74m、绑定姿态 1.417m，髋高/头顶比 0.51 vs 正常 0.68），
@@ -361,6 +390,73 @@ namespace DSH.Editor
             }
 
             return dict;
+        }
+
+        [MenuItem("DSH/美术/8. 导入并接入 Hibiki 专属主射动画与帧数据", priority = 37)]
+        public static void SetupHibikiMainAnimationAndScene()
+        {
+            Avatar hibikiAvatar = AssetDatabase.LoadAssetAtPath<Avatar>(HibikiFbxPath);
+            if (hibikiAvatar == null || !hibikiAvatar.isValid || !hibikiAvatar.isHuman)
+            {
+                CharacterImportTool.ConfigureHibikiAssets();
+                hibikiAvatar = AssetDatabase.LoadAssetAtPath<Avatar>(HibikiFbxPath);
+            }
+            if (hibikiAvatar == null || !hibikiAvatar.isValid || !hibikiAvatar.isHuman)
+            {
+                Debug.LogError("[DSH-Hibiki] Hibiki Avatar 无效，无法导入专属主射动画。");
+                return;
+            }
+
+            ConfigureHibikiMoveAnimationsIfPresent(hibikiAvatar);
+
+            AnimatorController controller = BuildZeroTransitionController();
+            if (controller == null) return;
+
+            BindControllerToPrefab(HibikiPrefabPath, controller, addTwistDriver: true);
+            BuildProbePrefab(controller);
+
+            if (File.Exists(HibikiMovesCsvPath))
+            {
+                AssetDatabase.ImportAsset(HibikiMovesCsvPath, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+            }
+
+            if (File.Exists(Stage2ScenePath))
+            {
+                Scene active = SceneManager.GetActiveScene();
+                if (active.path != Stage2ScenePath)
+                    active = EditorSceneManager.OpenScene(Stage2ScenePath, OpenSceneMode.Single);
+
+                MountBothSkeletonsInStage2();
+
+                Scene currentScene = SceneManager.GetActiveScene();
+                SimulationDriver driver = Object.FindFirstObjectByType<SimulationDriver>();
+                if (driver != null && File.Exists(HibikiMovesCsvPath))
+                {
+                    string assetPath = HibikiMovesCsvPath.Substring(0, HibikiMovesCsvPath.Length - 4) + ".asset";
+                    TextAsset csv = AssetDatabase.LoadAssetAtPath<TextAsset>(HibikiMovesCsvPath);
+                    FrameDataAsset asset = AssetDatabase.LoadAssetAtPath<FrameDataAsset>(assetPath);
+                    var so = new SerializedObject(driver);
+                    so.FindProperty("playerMovesCsv").objectReferenceValue = csv;
+                    so.FindProperty("playerImportedMoves").objectReferenceValue = asset;
+                    so.ApplyModifiedPropertiesWithoutUndo();
+                    EditorUtility.SetDirty(driver);
+                    EditorSceneManager.MarkSceneDirty(currentScene);
+                    EditorSceneManager.SaveScene(currentScene);
+                }
+            }
+
+            AssetDatabase.SaveAssets();
+            Debug.Log("[DSH-Hibiki] 已导入 act_hibiki_main_ground / act_hibiki_main_air 并绑定 Stage2 玩家帧数据 hibiki/moves.csv。");
+        }
+
+        private static bool ConfigureHibikiMoveAnimationsIfPresent(Avatar sourceAvatar)
+        {
+            bool any = false;
+            if (File.Exists(HibikiMainAnimFbxPath))
+                any |= ConfigureSameRigAnimationFbx(HibikiMainAnimFbxPath, sourceAvatar);
+            if (File.Exists(HibikiIdleAnimFbxPath))
+                any |= ConfigureSameRigAnimationFbx(HibikiIdleAnimFbxPath, sourceAvatar);
+            return any;
         }
 
         private static int ConfigureUniMateAnimationsIfPresent()
@@ -520,13 +616,16 @@ namespace DSH.Editor
             float.IsNaN(v.x) || float.IsNaN(v.y) || float.IsNaN(v.z) ||
             float.IsInfinity(v.x) || float.IsInfinity(v.y) || float.IsInfinity(v.z);
 
-        private static bool ConfigureCommonAnimationsFbx(Avatar sourceAvatar)
+        private static bool ConfigureCommonAnimationsFbx(Avatar sourceAvatar) =>
+            ConfigureSameRigAnimationFbx(AnimFbxPath, sourceAvatar);
+
+        private static bool ConfigureSameRigAnimationFbx(string fbxPath, Avatar sourceAvatar)
         {
             AssetDatabase.Refresh();
-            var importer = AssetImporter.GetAtPath(AnimFbxPath) as ModelImporter;
+            var importer = AssetImporter.GetAtPath(fbxPath) as ModelImporter;
             if (importer == null)
             {
-                Debug.LogError("[DSH-GM1] 未找到共享动画文件：" + AnimFbxPath);
+                Debug.LogError("[DSH-GM1] 未找到动画文件：" + fbxPath);
                 return false;
             }
 

@@ -90,6 +90,12 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: DSH.Presentation::DSH.Presentation.FighterAnimatorBridge
   fighterView: {fileID: 0}
-  animator: {fileID: 0}
+  animator: {fileID: 7438038343143837028}
+  idleClipOverride: 
   runSpeedThreshold: 5.5
   defaultCrossFadeSeconds: 0.08
+--- !u!95 &7438038343143837028 stripped
+Animator:
+  m_CorrespondingSourceObject: {fileID: 5866666021909216657, guid: fd8524badffc4da43a0fde3a38a514d4, type: 3}
+  m_PrefabInstance: {fileID: 3914663674657272053}
+  m_PrefabAsset: {fileID: 0}

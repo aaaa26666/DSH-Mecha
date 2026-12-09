@@ -18,6 +18,7 @@ namespace DSH.Tests.EditMode
     public class AnimationSourceGuardTests
     {
         private const string CommonDir = "Assets/_Project/Art/Animations/Common";
+        private const string HibikiDir = "Assets/_Project/Art/Animations/Hibiki";
         private const string UniMateDir = "Assets/_Project/Art/Animations/Common/UniMate";
         private const string ControllerPath = "Assets/_Project/Art/Animations/Common/ac_common_fighter.controller";
 
@@ -67,8 +68,8 @@ namespace DSH.Tests.EditMode
             {
                 string path = AssetDatabase.GetAssetPath(clip);
                 Assert.IsTrue(
-                    path.StartsWith(CommonDir),
-                    "状态槽 " + clip.name + " 的剪辑来源必须在 " + CommonDir + " 内，实际：" + path);
+                    path.StartsWith(CommonDir) || path.StartsWith(HibikiDir),
+                    "状态槽 " + clip.name + " 的剪辑来源必须在 " + CommonDir + " 或 " + HibikiDir + " 内，实际：" + path);
 
                 foreach (string banned in BannedPathFragments)
                 {
@@ -104,6 +105,44 @@ namespace DSH.Tests.EditMode
         }
 
         [Test]
+        public void HibikiIdleSolesStayOnTheGround()
+        {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(
+                "Assets/_Project/Art/Characters/Hibiki/chr_hibiki.prefab");
+            GameObject fighter = Object.Instantiate(prefab);
+            var baked = new Mesh();
+            try
+            {
+                Animator animator = fighter.GetComponentInChildren<Animator>();
+                var body = System.Array.Find(fighter.GetComponentsInChildren<SkinnedMeshRenderer>(),
+                    renderer => renderer.name == "chr_hibiki_body");
+                Assert.IsNotNull(body);
+                animator.Rebind();
+                int state = Animator.StringToHash("Base Layer." + FighterAnimatorBridge.ClipHibikiIdle);
+                Assert.IsTrue(animator.HasState(0, state));
+                for (int i = 0; i < 8; i++)
+                {
+                    animator.Play(state, 0, i / 8f);
+                    animator.Update(0f);
+                    Assert.AreEqual(state, animator.GetCurrentAnimatorStateInfo(0).fullPathHash);
+                    body.BakeMesh(baked);
+                    float lowest = float.PositiveInfinity;
+                    foreach (Vector3 vertex in baked.vertices)
+                    {
+                        Vector3 local = fighter.transform.InverseTransformPoint(body.transform.TransformPoint(vertex));
+                        lowest = Mathf.Min(lowest, local.y);
+                    }
+                    Assert.That(lowest, Is.InRange(-0.025f, 0.025f), "Idle sole height, sample " + i);
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(baked);
+                Object.DestroyImmediate(fighter);
+            }
+        }
+
+        [Test]
         public void EveryBridgeClipConstantHasAControllerState()
         {
             AnimatorController controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(ControllerPath);
@@ -120,7 +159,7 @@ namespace DSH.Tests.EditMode
                 FighterAnimatorBridge.ClipFall, FighterAnimatorBridge.ClipLand, FighterAnimatorBridge.ClipHit,
                 FighterAnimatorBridge.ClipHitstun, FighterAnimatorBridge.ClipDown, FighterAnimatorBridge.ClipGetUp,
                 FighterAnimatorBridge.ClipGuard, FighterAnimatorBridge.ClipAwaken, FighterAnimatorBridge.ClipShoot,
-                FighterAnimatorBridge.ClipSlash,
+                FighterAnimatorBridge.ClipSlash, FighterAnimatorBridge.ClipHibikiIdle, FighterAnimatorBridge.ClipHibikiMainGround, FighterAnimatorBridge.ClipHibikiMainAir,
             };
 
             foreach (string name in required)

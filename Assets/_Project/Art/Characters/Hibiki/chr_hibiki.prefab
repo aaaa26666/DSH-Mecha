@@ -73,7 +73,7 @@ PrefabInstance:
       addedObject: {fileID: 7047174756580807294}
     - targetCorrespondingSourceObject: {fileID: 919132149155446097, guid: 99058bd82e7cc6e44b0f7047ee6490d8, type: 3}
       insertIndex: -1
-      addedObject: {fileID: 862382383932787759}
+      addedObject: {fileID: 5603584024294532352}
   m_SourcePrefab: {fileID: 100100000, guid: 99058bd82e7cc6e44b0f7047ee6490d8, type: 3}
 --- !u!4 &100892120915301053 stripped
 Transform:
@@ -269,7 +269,7 @@ MonoBehaviour:
     leafLength: 0.12
     collideBodySpheres: 1
   ambientWindAmplitude: 0.1
---- !u!114 &862382383932787759
+--- !u!114 &5603584024294532352
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
@@ -283,6 +283,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: DSH.Presentation::DSH.Presentation.FighterAnimatorBridge
   fighterView: {fileID: 0}
   animator: {fileID: 0}
+  idleClipOverride: act_hibiki_idle
   runSpeedThreshold: 5.5
   defaultCrossFadeSeconds: 0.08
 --- !u!4 &7066980996745395867 stripped
