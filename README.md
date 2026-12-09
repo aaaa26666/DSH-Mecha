@@ -133,8 +133,8 @@ CSV 规则见 `docs/PROCESS.md` §5.1：越界即失败并报行号，**不静�
 
 **下一步三行**（`P9` / §5.6 收工纪律）
 
-1. **当前进度**　动画链路刚修完一轮（`253/253` fast + `264/264` Unity 全绿）：`Root Transform` 语义修正让 `down` 真能躺下、动捕彻底移除并加防回流断言、`UniMatePoseGate` 把 5/6 条姿态压扁的坏剪辑挡在状态机外。阶段 3（`G3`）仍待开跑。
-2. **下一步顺序**　① 上机确认修好后的动画手感（`F2` 切靶机行为，同屏看两套骨架）；② `GM-2`（改动画时长判定帧不变）与 `GM-7`（朝向看图确认，姿态图已在 `docs/captures/anim-poses/`）；③ 再进 `G3-1/2/3` 队池 Cost 与复活结算。
+1. **当前进度**　Hibiki 主射链路已跑通（fast 层 `299/299` 通过；Unity 层待补跑）：独立飞行弹丸 + 60°/s 诱导 + 3 发常时回弹、`air_stop` 足止滞空、BD→Step 取消与空中 Step 滞空、触地即着地。近战仍是占位（`bs`），阶段 3（`G3`）依旧待开跑。
+2. **下一步顺序**　① 在 Stage2 训练场实测音击波：3 发打空 → 90F 回弹节奏、诱导是否跟得上 Step、足止悬停高度是否像本家，参见[左脚跨步待机](docs/captures/hibiki-idle/hibiki_idle_review.jpg)核对脚底接地；② 关编辑器补跑 `.\run-tests.ps1 -Layer unity`，重点看新增的 `HibikiIdleSolesStayOnTheGround` 与 `GM-2`/`GM-7`；③ 再进 `G3-1/2/3` 队池 Cost 与复活结算。
 3. **验证入口**　日常改动跑 `.\run-tests.ps1`；关闭 Unity 编辑器后补跑 `.\run-tests.ps1 -Layer unity` 刷新 [docs/GATE-EVIDENCE.md](docs/GATE-EVIDENCE.md)。动画相关问题先用 `DSH/美术/8~14` 菜单出诊断数据与姿态图，别靠猜。
 
 更细的改动清单与刻意未做项见 [docs/WORKLOG.md](docs/WORKLOG.md)。

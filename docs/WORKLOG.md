@@ -8,6 +8,68 @@
 
 ---
 
+## 2026-12-09 · 立花响主射：独立飞行弹丸、常时回弹与 Step/着地手感修正
+
+### 结论
+
+把 EXVS 本家「足止主射 + 飞行弹丸 + 诱导」这条链路在模拟层补齐，并顺手修掉三处与实机不符的手感。
+
+1. **主射不再是身前即时扫掠**。`proj_speed > 0` 的招式在 `MovePhase.Active` 首帧生成 `ProjectileSim`，
+   之后按 `proj_homing` 逐帧限角转向（60°/s）追踪锁定目标；目标 Step 或阵亡即**永久**切诱导（不是重新锁定）。
+   测距用球心对线段的相对位移扫掠（`CombatSweep.SegmentHitsSphere`），36 m/s 也不会穿模。
+2. **常时逐发回弹**。`reload > 0` 的招式每逻辑帧累加，到点回 1 发；满弹停表。
+   遍历走 `_moves.Rows` 固定顺序而不是 `Dictionary`，否则迭代顺序会让双跑对拍随机失败。
+3. **弹药状态进哈希**。`HashInto` 补入每招弹数、回弹进度与冷却截止帧 —— 之前弹药变化不进哈希，
+   "打空与没打空"在确定性对拍里是同一个哈希，等于漏检。
+4. **Step 三处修正**：BD 推进中可直接 Step 取消（BD→Step 开 0.00，原 12F 禁 Step 只保护非 BD 态）；
+   起手强制面向锁定目标再位移（原先机身扭着侧滑，看着像背身滑步）；空中 Step 位移与硬直全程滞空，收招切 `Fall`。
+5. **着地时机**：触地立即进着地硬直，不再在地面拖完剩余 DashEnd 滑行再吃第二次硬直。
+
+### 实测
+
+- 静态门禁：`[gates] PASS (C1/C2/C3/privacy, 28 simulation files scanned)`
+- fast 层：**299 / 299 通过**（本轮由 288 增至 299，新增 11 条）
+- Unity 层：**未跑**（需关闭编辑器；`AnimationSourceGuardTests.HibikiIdleSolesStayOnTheGround` 属 EditMode，下次收工补跑）
+- 关键断言：
+  - `HibikiMovesCsvMatchesAgreedDesignSpec`：11/4/27 = 42F、射程 12m、半径 0.9m、伤害 60、大硬直 26F
+  - `OptionalReloadAndAirStopColumnsParseAndDefaultCleanly`：可选列缺省为 0/false，负数按列名报错
+  - `StepForcesFacingTowardLockedTargetBeforeMoving`：Step 起手 `Facing == LockFacing`，位移仍按摇杆方向
+  - `AirStepMovesHorizontallyAndHoversDuringRecoveryThenFalls`：全程高度不变，收招切 `Fall` 后重力接管
+  - `BoostDashCanBeCancelledDirectlyIntoStep`：BD 中双击方向直接进 Step 且带无敌
+  - `GroundDashEndLandsImmediatelyOnTouchdown`：`0 < frames < 16`（远短于空中 48F 收尾段）
+
+### 改动清单
+
+| 文件 | 改动 |
+| --- | --- |
+| `Simulation/MovesCsv.cs` | 新增 `reload` / `air_stop` / `proj_speed` / `proj_homing` 可选列；缺列时 `Get()` 返回空串而非抛 KeyNotFound |
+| `Simulation/ProjectileSim.cs` | 新增：弹丸实体（位置、方向、已飞行距离、射程、诱导切断标志） |
+| `Simulation/SimWorld.cs` | 新增 `Projectiles` / `LastProjectileEvents`；`SpawnProjectiles` + `TickProjectiles`（诱导→推进→扫掠→射程消散） |
+| `Simulation/FighterSim.cs` | `TickReloads`；`AirStop` 分支；`Revive` 复位弹药与冷却；`HashInto` 补弹药状态；Step 朝向与滞空 |
+| `Simulation/MoveRuntime.cs` | `CanCancelToMove(MoveRow)` 支持 `melee` / `special` 类别标签；`SpawnedProjectile` 一次性标志进哈希 |
+| `Simulation/BoostDash.cs` | `ResetsBodyTurn` 纳入 `Step` |
+| `Simulation/CancelRules.cs` | 新增 `BD → Step` 0.00 条目 |
+| `Simulation/CombatSweep.cs` / `MechMath.cs` | `SegmentHitsSphere` 与 `Acos`（规避裸 `Math.`） |
+| `Data/framedata/hibiki/*` | 新增音击波帧数据（csv + 序列化 asset） |
+| `Presentation/ProjectileVfxManager.cs` | 新增：弹体拖尾与命中闪光，只读事件流 |
+| `Presentation/SimulationDriver.cs` | 玩家专属帧数据槽；`OnProjectileEvent` 派发；自动挂 VFX 管理器 |
+| `Presentation/FighterView.cs` | Step 朝向同步吸附；有 Animator 时关闭落地下蹲缩放；弹丸类不再画旧激光柱 |
+| `Presentation/FighterAnimatorBridge.cs` | `act_hibiki_idle` / `_main_ground` / `_main_air` 槽位解析 |
+| `Editor/Gm1AnimationPipelineTool.cs` | 菜单「DSH/美术/8. 导入并接入 Hibiki 专属主射动画与帧数据」 |
+| `Tests/EditMode/HibikiMainShootTests.cs` | 新增 5 组断言（帧数据、回弹、空中足止、取消边界、双跑哈希） |
+| `Tests/EditMode/AnimationSourceGuardTests.cs` | 新增 `HibikiIdleSolesStayOnTheGround`（8 点采样 ±0.025m） |
+
+### 刻意未做
+
+- **未加"主射命中即停"的攻方硬直**：独立弹丸命中时攻方往往早已取消进其他动作，此时冻结攻方会莫名其妙卡住；
+  真机里交战后摇是另一套规则，等 `G3` 有对战录像再定。
+- **未做弹丸互撞/被击落**：本家也只有部分武装可击落弹丸，先把单向弹道跑通。
+- **诱导只按固定角速度限转**，没做"接近目标时角度收敛加快"；等实机手感对齐再加。
+- **Unity 层测试没跑**（编辑器占用），`HibikiIdleSolesStayOnTheGround` 尚未经过实机验证。
+- **未提交 `docs/captures/anim-poses/` 与 `.codely-cli/`**：前者是随时可重生成的诊断产物，后者含 632MB 本地索引库，均按 `.gitignore` 排除。
+
+---
+
 ## 2026-12-08 · BD/走路朝向跟随（临界阻尼 + 转身侧倾）
 
 ### 结论
