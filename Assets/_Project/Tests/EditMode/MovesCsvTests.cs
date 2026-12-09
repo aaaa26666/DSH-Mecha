@@ -136,5 +136,34 @@ namespace DSH.Tests.EditMode
             var r = MovesCsv.Parse("");
             Assert.IsFalse(r.Ok);
         }
+
+        [Test]
+        public void OptionalReloadAndAirStopColumnsParseAndDefaultCleanly()
+        {
+            var legacy = MovesCsv.Parse(Csv(ValidBr));
+            Assert.IsTrue(legacy.Ok);
+            Assert.AreEqual(0, legacy.Rows[0].Reload, "未提供 reload 列时缺省为 0");
+            Assert.IsFalse(legacy.Rows[0].AirStop, "未提供 air_stop 列时缺省为 false");
+
+            string extHeader = Header + ",reload,air_stop,proj_speed,proj_homing";
+            string hibikiRow = "hibiki_main,音击波,ranged,9,4,12,13,bd;step;melee;special,9,12,12.0,0.9,1.4,60,4,26,0,2.0,3,0,0,0,1,\"音击波\",90,1,36.0,60.0";
+            var parsed = MovesCsv.Parse(extHeader + "\n" + hibikiRow);
+            Assert.IsTrue(parsed.Ok, string.Join(" | ", parsed.Errors));
+            Assert.AreEqual(90, parsed.Rows[0].Reload);
+            Assert.IsTrue(parsed.Rows[0].AirStop);
+            Assert.AreEqual(36.0f, parsed.Rows[0].ProjSpeed, 1e-4f);
+            Assert.AreEqual(60.0f, parsed.Rows[0].ProjHoming, 1e-4f);
+            Assert.IsTrue(parsed.Rows[0].IsProjectile);
+
+            string negativeReload = "hibiki_main,音击波,ranged,9,4,12,13,bd,9,12,12.0,0.9,1.4,60,4,26,0,2.0,3,0,0,0,1,\"音击波\",-5,1,36.0,60.0";
+            var bad = MovesCsv.Parse(extHeader + "\n" + negativeReload);
+            Assert.IsFalse(bad.Ok);
+            Assert.IsTrue(bad.Errors.Exists(e => e.Column == "reload"));
+
+            string negativeSpeed = "hibiki_main,音击波,ranged,9,4,12,13,bd,9,12,12.0,0.9,1.4,60,4,26,0,2.0,3,0,0,0,1,\"音击波\",90,1,-10.0,60.0";
+            var badSpeed = MovesCsv.Parse(extHeader + "\n" + negativeSpeed);
+            Assert.IsFalse(badSpeed.Ok);
+            Assert.IsTrue(badSpeed.Errors.Exists(e => e.Column == "proj_speed"));
+        }
     }
 }

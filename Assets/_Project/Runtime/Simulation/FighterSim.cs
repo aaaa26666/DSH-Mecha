@@ -41,6 +41,7 @@ namespace DSH.Simulation
         private readonly InputBuffer _buffer;
         private readonly MoveSet _moves;
         private readonly Dictionary<string, int> _ammoLeft = new Dictionary<string, int>();
+        private readonly Dictionary<string, int> _reloadFrames = new Dictionary<string, int>();
         private readonly Dictionary<string, int> _cooldownUntilTick = new Dictionary<string, int>();
 
         private Vec2 _prevStick;
@@ -155,7 +156,11 @@ namespace DSH.Simulation
 
             foreach (MoveRow row in _moves.Rows)
             {
-                if (row.Ammo >= 0) _ammoLeft[row.Id] = row.Ammo;
+                if (row.Ammo >= 0)
+                {
+                    _ammoLeft[row.Id] = row.Ammo;
+                    _reloadFrames[row.Id] = 0;
+                }
             }
         }
 
@@ -236,6 +241,7 @@ namespace DSH.Simulation
 
             StateFrame++;
             Integrate();
+            TickReloads();
             ElapsedFrames++;
         }
 
@@ -666,7 +672,7 @@ namespace DSH.Simulation
                 Invulnerable = false;
                 SetVelocity(Vec2.Zero);
                 if (Grounded) Boost.RefillAfterStep(); // S5.2 只对**地上** Step 说"结束即回满"
-                State = FighterState.Idle;
+                State = Grounded ? FighterState.Idle : FighterState.Fall;
             }
         }
 
@@ -693,8 +699,8 @@ namespace DSH.Simulation
 
             Move.Advance();
 
-            // 空中主射保留并平滑衰减水平惯性，不把机体一帧钉死在半空
-            if (!Grounded && Move.Row.Type == MoveType.Ranged) DampAirInertia();
+            // 空中非足止主射保留并平滑衰减水平惯性；足止招式已在起手清零水平速度
+            if (!Grounded && Move.Row.Type == MoveType.Ranged && !Move.Row.AirStop) DampAirInertia();
 
             if (Move.IsFinished)
             {
@@ -811,7 +817,7 @@ namespace DSH.Simulation
         private bool TryBeginMove(MoveType type, MoveRuntime cancelSource)
         {
             if (!_moves.TryGetFirst(type, out MoveRow row)) return false;
-            if (cancelSource != null && !cancelSource.CanCancelToMove(row.Id)) return false;
+            if (cancelSource != null && !cancelSource.CanCancelToMove(row)) return false;
             if (!CanUse(row)) return false;
 
             ConsumeMove(row);
@@ -820,14 +826,16 @@ namespace DSH.Simulation
             State = FighterState.Attack;
             StateFrame = 0;
 
-            // 空中远程（如 BD/惯性跳接主射）：保留水平惯性并止住下坠初速，不再原地钉死直坠
-            if (!Grounded && type == MoveType.Ranged)
+            // 空中非足止远程（如标准 BR）：保留水平惯性并止住下坠初速，不再原地钉死直坠；
+            // 足止招式（air_stop = 1，如立花响主射）或近战/地面招式：起手瞬间刹停水平惯性，空中足止同步清零垂直速度进入短暂悬停。
+            if (!Grounded && type == MoveType.Ranged && !row.AirStop)
             {
                 if (VerticalSpeed < 0f) VerticalSpeed = 0f;
             }
             else
             {
                 SetVelocity(Vec2.Zero);
+                if (!Grounded && row.AirStop) VerticalSpeed = 0f;
             }
 
             // `lock_turn = 1`：起手瞬间把机体对向锁定目标（本家的"起手追尾"）。
@@ -859,6 +867,42 @@ namespace DSH.Simulation
         }
 
         public int AmmoOf(string moveId) => _ammoLeft.TryGetValue(moveId, out int ammo) ? ammo : 0;
+
+        /// <summary>当前这一发自动回弹已推进的逻辑帧数（满弹或无自动回弹时为 0）。</summary>
+        public int ReloadProgressOf(string moveId) => _reloadFrames.TryGetValue(moveId, out int frames) ? frames : 0;
+
+        /// <summary>
+        /// 常时逐发自动回弹：只要某招式当前弹数小于上限（Ammo &gt; 0 且 Reload &gt; 0），每逻辑帧累加 1；
+        /// 到达 Reload 帧时回复 1 发并归零继续下一发（若已回满则保持 0 停止）。
+        /// 按 _moves.Rows 固定顺序遍历，不遍历 Dictionary，确保执行顺序确定性。
+        /// </summary>
+        private void TickReloads()
+        {
+            IReadOnlyList<MoveRow> rows = _moves.Rows;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                MoveRow row = rows[i];
+                if (row.Ammo <= 0 || row.Reload <= 0) continue;
+
+                int current = _ammoLeft[row.Id];
+                if (current >= row.Ammo)
+                {
+                    _reloadFrames[row.Id] = 0;
+                    continue;
+                }
+
+                int next = _reloadFrames[row.Id] + 1;
+                if (next >= row.Reload)
+                {
+                    _ammoLeft[row.Id] = current + 1;
+                    _reloadFrames[row.Id] = 0;
+                }
+                else
+                {
+                    _reloadFrames[row.Id] = next;
+                }
+            }
+        }
 
         /// <summary>
         /// 起手 BD（各向 BD，见 项目私有标定文档（不入库））。
@@ -936,18 +980,23 @@ namespace DSH.Simulation
         {
             if (stick.SqrLength == 0f) return false;
 
-            // 本家「BD 硬直」：BD 结束后约 12F 内不能 Step，防 BD→Step 无限闪避。
-            if (ElapsedFrames - _boostDashEndedAt < _cfg.BoostDashNoStepFrames) return false;
+            // 本家「BD 硬直」：BD 结束进入收尾/自由态后约 12F 内不能 Step；
+            // 主动在 BD 推进中用 Step 取消（BD → Step）不受上一次 BD 结束计时阻挡。
+            if (State != FighterState.BoostDash && ElapsedFrames - _boostDashEndedAt < _cfg.BoostDashNoStepFrames)
+                return false;
 
             bool grounded = Grounded;
             if (!grounded && !Boost.TrySpend(Boost.StepCost)) return false;
 
             _hasLastTap = false; // 双击成立后清掉，避免三连点变两次 Step
 
-            FaceForMovement(stick, _cfg.BoostTurnDegreesPerFrame);
+            // 有锁定目标时，Step 起手先强制把朝向正对锁定目标，再按锁定轴执行闪避位移
+            if (_hasLockTarget) Facing = _lockFacing;
+            else FaceForMovement(stick, _cfg.BoostTurnDegreesPerFrame);
             State = FighterState.Step;
             StateFrame = 0;
             Invulnerable = true;
+            VerticalSpeed = 0f; // 空中 Step 立刻止住原升降速度，转为纯水平闪避与硬直滞空
             SetVelocity(WorldDirection(stick) * _cfg.StepSpeed);
             return true;
         }
@@ -1094,22 +1143,33 @@ namespace DSH.Simulation
                 return;
             }
 
-            // 空中远程射击：前摇+持续帧悬停不掉高（支撑空中 Zunda 连射），后摇再轻重力下落
-            bool airRanged = State == FighterState.Attack && Move != null && Move.Row.Type == MoveType.Ranged && !Grounded;
-            if (airRanged && Move.Frame < Move.Row.Startup + Move.Row.Active)
+            // 空中 Step（位移段 + 收招硬直段）：保持当前高度纯水平移动与滞空，
+            // 直到 Step 硬直结束切入 Fall（或被 BD / 跳跃等取消）才恢复重力下落（对齐 EXVS 空中ステップ）。
+            if (State == FighterState.Step)
             {
                 VerticalSpeed = 0f;
                 return;
             }
 
-            // Jump / Fall / DashEnd 吃全重力；空中远程后摇吃 35% 轻重力；其它状态贴地时不垂直积分
-            // —— 否则地面动作的第一帧就会被算成"落地"。
-            if (!falling && !dashEnd && !airRanged &&
+            // 空中足止招式（air_stop = 1，对齐 EXVS 足止武装物理）：整个足止动作期间全程滞空不下落，
+            // 直到动作收招结束切入 Fall，或中途被 BD / Step / 格斗等取消打断；
+            // 非足止空中远程（如标准 BR）：前摇+持续帧悬停，后摇 35% 轻重力滑翔下落。
+            bool airRanged = State == FighterState.Attack && Move != null && Move.Row.Type == MoveType.Ranged && !Grounded;
+            bool airStop = State == FighterState.Attack && Move != null && Move.Row.AirStop && !Grounded;
+            if (airStop || (airRanged && Move.Frame < Move.Row.Startup + Move.Row.Active))
+            {
+                VerticalSpeed = 0f;
+                return;
+            }
+
+            // Jump / Fall / DashEnd 吃全重力；空中非足止远程后摇吃 35% 轻重力；空中足止后摇恢复正常重力下落；
+            // 其它状态贴地时不垂直积分 —— 否则地面动作的第一帧就会被算成"落地"。
+            if (!falling && !dashEnd && !airRanged && !airStop &&
                 Height <= SimConfig.Epsilon && VerticalSpeed <= SimConfig.Epsilon)
                 return;
 
             Height += VerticalSpeed * MechMath.SecondsPerFrame;
-            float gravityScale = airRanged ? 0.35f : 1f;
+            float gravityScale = (airRanged && !airStop) ? 0.35f : 1f;
             VerticalSpeed -= MechMath.PerFrame(_cfg.Gravity * gravityScale);
 
             if (Height >= _cfg.CeilingHeight)
@@ -1121,9 +1181,10 @@ namespace DSH.Simulation
             if (Height <= 0f)
             {
                 Height = 0f;
-                VerticalSpeed = 0f; // 滑行可以继续，触地后的下落速度必须同步归零。
-                // DashEnd 自己接管落地（滑行段走完才进着地硬直），否则滑行会被落地事件当场打断
-                if (!dashEnd) OnLanded();
+                VerticalSpeed = 0f;
+                // 触地即立刻转入着地硬直（对齐 EXVS 非地走机：低空 BD 松手短暂下坠减速，触地即着地，
+                // 不在地面额外滑完剩余 40F DashEnd 再吃第二次硬直）。
+                OnLanded();
             }
         }
 
@@ -1303,6 +1364,16 @@ namespace DSH.Simulation
             _dashReferenceAxis = facing;
             _dashDir = StepDir.Forward;
             _dashGroup = DashGroup.Ground;
+            _cooldownUntilTick.Clear();
+            for (int i = 0; i < _moves.Rows.Count; i++)
+            {
+                MoveRow r = _moves.Rows[i];
+                if (r.Ammo >= 0)
+                {
+                    _ammoLeft[r.Id] = r.Ammo;
+                    _reloadFrames[r.Id] = 0;
+                }
+            }
         }
 
         // =====================================================================
@@ -1350,6 +1421,21 @@ namespace DSH.Simulation
             h = SimHash.MixFloat(h, _lockFacing);
             h = SimHash.Mix(h, Alive ? 1 : 0);
             h = SimHash.Mix(h, Team);
+
+            for (int i = 0; i < _moves.Rows.Count; i++)
+            {
+                MoveRow r = _moves.Rows[i];
+                if (r.Ammo >= 0)
+                {
+                    h = SimHash.Mix(h, AmmoOf(r.Id));
+                    h = SimHash.Mix(h, ReloadProgressOf(r.Id));
+                }
+                if (r.Cooldown > 0)
+                {
+                    int until = _cooldownUntilTick.TryGetValue(r.Id, out int u) ? u : 0;
+                    h = SimHash.Mix(h, until);
+                }
+            }
             return h;
         }
     }

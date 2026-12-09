@@ -71,6 +71,9 @@ namespace DSH.Simulation
         /// <summary>反正弦（输入先钳到 [−1, 1]：浮点误差会让 1.0000001 直接变 NaN）。</summary>
         public static float Asin(float v) => (float)Math.Asin(Clamp(v, -1f, 1f));
 
+        /// <summary>反余弦（输入先钳到 [−1, 1]，用于三维诱导转向角计算）。</summary>
+        public static float Acos(float v) => (float)Math.Acos(Clamp(v, -1f, 1f));
+
         /// <summary>自然指数。做指数逼近（`1 − e^(−dt/τ)`）时用，比线性限速少一次速度突变。</summary>
         public static float Exp(float v) => (float)Math.Exp(v);
 

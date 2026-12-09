@@ -40,12 +40,17 @@ namespace DSH.Simulation
         public float BoostCost;
         public float BoostBurst;
         public bool LockTurn;
+        public int Reload;
+        public bool AirStop;
+        public float ProjSpeed;
+        public float ProjHoming;
 
         public MoveRow(string id, string nameZh, MoveType type, int startup, int active, int recovery,
                        int cancelFrom, string cancelTo, int hitboxFrom, int hitboxTo,
                        float hitboxReach, float hitboxRadius, float hitboxHeight,
                        int damage, int hitstop, int stun, int down, float knockback,
-                       int ammo, int cooldown, float boostCost, float boostBurst, bool lockTurn)
+                       int ammo, int cooldown, float boostCost, float boostBurst, bool lockTurn,
+                       int reload = 0, bool airStop = false, float projSpeed = 0f, float projHoming = 0f)
         {
             Id = id; NameZh = nameZh; Type = type;
             Startup = startup; Active = active; Recovery = recovery;
@@ -55,7 +60,12 @@ namespace DSH.Simulation
             Damage = damage; Hitstop = hitstop; Stun = stun; Down = down; Knockback = knockback;
             Ammo = ammo; Cooldown = cooldown;
             BoostCost = boostCost; BoostBurst = boostBurst; LockTurn = lockTurn;
+            Reload = reload; AirStop = airStop;
+            ProjSpeed = projSpeed; ProjHoming = projHoming;
         }
+
+        /// <summary>是否为独立飞行弹丸（proj_speed &gt; 0）；否则沿用身前即时扫掠判定。</summary>
+        public bool IsProjectile => ProjSpeed > SimConfig.Epsilon;
 
         /// <summary>三段总长（发生+持续+收招）。</summary>
         public int TotalFrames => Startup + Active + Recovery;
@@ -189,7 +199,7 @@ namespace DSH.Simulation
 
                 string Get(string col)
                 {
-                    int idx = headerIndex[col];
+                    if (!headerIndex.TryGetValue(col, out int idx)) return "";
                     return idx < cells.Length ? cells[idx].Trim() : "";
                 }
 
@@ -264,6 +274,18 @@ namespace DSH.Simulation
                 if (damage < 0)
                     result.Errors.Add(new CsvError(lineNo, "damage", "不能为负"));
 
+                int reload = Int("reload", 0);
+                if (reload < 0)
+                    result.Errors.Add(new CsvError(lineNo, "reload", "不能为负"));
+
+                float projSpeed = Float("proj_speed", 0f);
+                if (projSpeed < 0f)
+                    result.Errors.Add(new CsvError(lineNo, "proj_speed", "不能为负"));
+
+                float projHoming = Float("proj_homing", 0f);
+                if (projHoming < 0f)
+                    result.Errors.Add(new CsvError(lineNo, "proj_homing", "不能为负"));
+
                 if (result.Errors.Count > 0 && result.Errors[result.Errors.Count - 1].Line == lineNo)
                     continue; // 本行已有硬错误，不再构造行数据
 
@@ -278,7 +300,11 @@ namespace DSH.Simulation
                     damage, Int("hitstop", 0), Int("stun", 0), Int("down", 0), Float("knockback", 0f),
                     Int("ammo", -1), Int("cooldown", 0),
                     Float("boost_cost", 0f), Float("boost_burst", 0f),
-                    ParseBool(Get("lock_turn"))));
+                    ParseBool(Get("lock_turn")),
+                    reload,
+                    ParseBool(Get("air_stop")),
+                    projSpeed,
+                    projHoming));
             }
 
             return result;

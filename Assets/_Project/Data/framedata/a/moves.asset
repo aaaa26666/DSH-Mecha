@@ -36,6 +36,8 @@ MonoBehaviour:
     BoostCost: 0
     BoostBurst: 0
     LockTurn: 1
+    Reload: 0
+    AirStop: 0
   - Id: bs
     NameZh: "\u5149\u675F\u519B\u5200"
     Type: 1
@@ -59,3 +61,5 @@ MonoBehaviour:
     BoostCost: 0
     BoostBurst: 0
     LockTurn: 1
+    Reload: 0
+    AirStop: 0

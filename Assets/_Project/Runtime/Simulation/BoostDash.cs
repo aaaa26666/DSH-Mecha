@@ -252,17 +252,17 @@ namespace DSH.Simulation
         /// 语义（需求原话）：BD 的朝向要一直保持，"直到使用武装或者下一个 BD 改变当前的朝向"。
         /// 所以这个判定就是"保持"的解除条件之一。
         ///
-        /// 覆盖射击 / 格斗（`Attack`）、防御（`Guard`）与觉醒（`Awaken`）：
-        /// 这三类都是"朝敌人做动作"，机身还扭着就会看着像打歪。
-        /// 如果只想让攻击回正、防御保持背对，把 `Guard` 那一行删掉即可（可调项，不影响其它逻辑）。
+        /// 覆盖射击 / 格斗（`Attack`）、防御（`Guard`）、觉醒（`Awaken`）与闪避（`Step`）：
+        /// 这些动作都要求先朝向锁定目标执行，机身还扭着会看着像打歪或背身侧滑。
         ///
-        /// **移动类（Idle / Walk / Jump / Fall / Step / BD 本身）不算** ——
+        /// **其余移动/滞空/着地类（Idle / Walk / Jump / Fall / Land / BD 本身）不算** ——
         /// 它们正是"保持朝向"要覆盖的场景。
         /// </summary>
         public static bool ResetsBodyTurn(FighterState state) =>
             state == FighterState.Attack
             || state == FighterState.Guard
-            || state == FighterState.Awaken;
+            || state == FighterState.Awaken
+            || state == FighterState.Step;
 
         /// <summary>
         /// 选动画方向组（本家 `ResolveGroup` 原样搬过来，9 组一一对应）。

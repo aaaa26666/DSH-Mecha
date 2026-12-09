@@ -22,6 +22,9 @@ namespace DSH.Simulation
         private readonly List<bool> _frozen = new List<bool>();
         private readonly List<(int attacker, int victim, MoveRow row, Vec2 direction, bool blocked)> _contacts =
             new List<(int, int, MoveRow, Vec2, bool)>();
+        private readonly List<ProjectileSim> _projectiles = new List<ProjectileSim>();
+        private readonly List<ProjectileEvent> _projectileEvents = new List<ProjectileEvent>();
+        private int _nextProjectileId;
 
         public int Tick { get; private set; }
 
@@ -30,6 +33,12 @@ namespace DSH.Simulation
         public SimConfig Config => _cfg;
 
         public IReadOnlyList<FighterSim> Fighters => _fighters;
+
+        /// <summary>当前场上所有存活的独立飞行弹丸（表现层只读同步位置与朝向）。</summary>
+        public IReadOnlyList<ProjectileSim> Projectiles => _projectiles;
+
+        /// <summary>最近一个逻辑帧内发生的弹丸事件（生成/命中/格挡/消散，供表现层触发 VFX）。</summary>
+        public IReadOnlyList<ProjectileEvent> LastProjectileEvents => _projectileEvents;
 
         /// <summary>锁定是否已接线。</summary>
         public bool LockEnabled => _locks.Count > 0;
@@ -80,8 +89,11 @@ namespace DSH.Simulation
                 _frozen[i] = fighter.HitstopFrames > 0;
                 fighter.Tick(frame);
             }
+            _projectileEvents.Clear();
             SeparateOverlaps();
             TrackIncomingShots();
+            SpawnProjectiles();
+            TickProjectiles();
             ResolveContacts();
             FinishDodges();
             Tick++;
@@ -215,6 +227,137 @@ namespace DSH.Simulation
             }
         }
 
+        private void SpawnProjectiles()
+        {
+            const float MuzzleForwardOffset = 0.55f;
+            for (int i = 0; i < _fighters.Count; i++)
+            {
+                FighterSim source = _fighters[i];
+                MoveRuntime move = source.Move;
+                if (_frozen[i] || !source.Alive || source.State != FighterState.Attack ||
+                    move == null || !move.Row.IsProjectile || !move.HasHitbox ||
+                    move.Phase != MovePhase.Active || move.SpawnedProjectile)
+                    continue;
+
+                move.SpawnedProjectile = true;
+                MoveRow row = move.Row;
+                Vec2 forward = Vec2.FromAngle(source.Facing);
+                Vec3 aimAxis = AimAxisFor(i, source, row, forward);
+                Vec3 origin = Vec3.FromPlanar(source.Position, source.Height + row.HitboxHeight) + aimAxis * MuzzleForwardOffset;
+                int targetIndex = LockOf(i)?.HasTarget == true ? LockOf(i).TargetIndex : -1;
+
+                var proj = new ProjectileSim(++_nextProjectileId, i, source.Team, targetIndex, row, origin, aimAxis, row.HitboxReach);
+                _projectiles.Add(proj);
+                _projectileEvents.Add(new ProjectileEvent(
+                    ProjectileEventKind.Spawned, proj.Id, i, targetIndex, row.Id, origin, aimAxis, row.HitboxRadius));
+            }
+        }
+
+        private void TickProjectiles()
+        {
+            if (_projectiles.Count == 0) return;
+
+            for (int pIdx = 0; pIdx < _projectiles.Count; pIdx++)
+            {
+                ProjectileSim proj = _projectiles[pIdx];
+                if (!proj.Active) continue;
+
+                // 1. 诱导与 Step 切诱导（目标一旦 Step，永久切断本枚弹丸诱导）
+                if (!proj.HomingCut && proj.Row.ProjHoming > SimConfig.Epsilon &&
+                    proj.TargetIndex >= 0 && proj.TargetIndex < _fighters.Count)
+                {
+                    FighterSim tgt = _fighters[proj.TargetIndex];
+                    if (!tgt.Alive || tgt.State == FighterState.Step)
+                    {
+                        proj.CutHoming();
+                    }
+                    else
+                    {
+                        Vec3 tgtChest = Vec3.FromPlanar(tgt.Position, tgt.Height + _cfg.ChestHeight);
+                        Vec3 toTarget = tgtChest - proj.Position;
+                        if (toTarget.SqrLength > 1e-4f)
+                        {
+                            Vec3 desired = toTarget.Normalized;
+                            if (Vec3.Dot(proj.Direction, desired) > 0f)
+                            {
+                                float maxRad = MechMath.DegreesToRadians(MechMath.PerFrame(proj.Row.ProjHoming));
+                                proj.SteerTowards(desired, maxRad);
+                            }
+                        }
+                    }
+                }
+
+                // 2. 推进本逻辑帧位移（不超过剩余最大射程）
+                float stepDist = MechMath.PerFrame(proj.Row.ProjSpeed);
+                float remaining = proj.MaxRange - proj.DistanceTraveled;
+                float moveDist = MechMath.Min(stepDist, remaining);
+                proj.Advance(moveDist);
+
+                // 3. 连续扫掠碰撞检测（防高速穿模）
+                float hitRadius = proj.Row.HitboxRadius + _cfg.HurtRadius;
+                for (int j = 0; j < _fighters.Count; j++)
+                {
+                    FighterSim target = _fighters[j];
+                    if (j == proj.OwnerIndex || !target.Alive || target.Invulnerable ||
+                        (proj.Team >= 0 && proj.Team == target.Team))
+                        continue;
+
+                    Vec3 prevTargetChest = _previousFeet[j] + new Vec3(0f, 0f, _cfg.ChestHeight);
+                    Vec3 currTargetChest = Vec3.FromPlanar(target.Position, target.Height + _cfg.ChestHeight);
+                    Vec3 relFrom = prevTargetChest - proj.PreviousPosition;
+                    Vec3 relTo = currTargetChest - proj.Position;
+
+                    if (!CombatSweep.SegmentHitsSphere(relFrom, relTo, hitRadius)) continue;
+
+                    Vec2 incomingFrom = proj.PreviousPosition.Planar - target.Position;
+                    bool blocked = target.State == FighterState.Guard &&
+                        Vec2.Dot(Vec2.FromAngle(target.Facing), incomingFrom) >= 0f;
+
+                    FighterSim owner = _fighters[proj.OwnerIndex];
+                    if (blocked)
+                    {
+                        target.Blocks++;
+                    }
+                    else
+                    {
+                        owner.HitsLanded++;
+                        owner.DamageDealt += proj.Row.Damage;
+                        Vec2 knockDir = proj.Direction.Planar.SqrLength > 1e-6f
+                            ? proj.Direction.Planar.Normalized
+                            : Vec2.FromAngle(owner.Facing);
+                        target.ReceiveAttack(proj.Row, knockDir);
+                    }
+
+                    // 独立飞行弹丸命中只冻结受击方（攻方可能早已取消进其他动作）
+                    if (target.HitstopFrames < proj.Row.Hitstop) target.ApplyHitstop(proj.Row.Hitstop);
+
+                    _projectileEvents.Add(new ProjectileEvent(
+                        blocked ? ProjectileEventKind.Blocked : ProjectileEventKind.Hit,
+                        proj.Id, proj.OwnerIndex, j, proj.Row.Id, proj.Position, proj.Direction, proj.Row.HitboxRadius));
+                    proj.Deactivate();
+                    break;
+                }
+
+                // 4. 飞满最大射程自动消散
+                if (proj.Active && proj.DistanceTraveled >= proj.MaxRange - SimConfig.Epsilon)
+                {
+                    _projectileEvents.Add(new ProjectileEvent(
+                        ProjectileEventKind.Expired,
+                        proj.Id, proj.OwnerIndex, -1, proj.Row.Id, proj.Position, proj.Direction, proj.Row.HitboxRadius));
+                    proj.Deactivate();
+                }
+            }
+
+            // 保序清理已失效弹丸（避免每帧分配新集合）
+            int write = 0;
+            for (int i = 0; i < _projectiles.Count; i++)
+            {
+                if (_projectiles[i].Active) _projectiles[write++] = _projectiles[i];
+            }
+            if (write < _projectiles.Count)
+                _projectiles.RemoveRange(write, _projectiles.Count - write);
+        }
+
         private void ResolveContacts()
         {
             _contacts.Clear();
@@ -223,7 +366,7 @@ namespace DSH.Simulation
                 FighterSim source = _fighters[i];
                 MoveRuntime move = source.Move;
                 if (_frozen[i] || !source.Alive || source.State != FighterState.Attack ||
-                    move == null || !move.HasHitbox || move.Phase != MovePhase.Active) continue;
+                    move == null || move.Row.IsProjectile || !move.HasHitbox || move.Phase != MovePhase.Active) continue;
 
                 MoveRow row = move.Row;
                 Vec2 forward = Vec2.FromAngle(source.Facing);
@@ -298,6 +441,10 @@ namespace DSH.Simulation
                 h = _fighters[i].HashInto(h);
             for (int i = 0; i < _locks.Count; i++)
                 h = _locks[i].HashInto(h);
+            h = SimHash.Mix(h, _nextProjectileId);
+            h = SimHash.Mix(h, _projectiles.Count);
+            for (int i = 0; i < _projectiles.Count; i++)
+                h = _projectiles[i].HashInto(h);
             return h;
         }
     }

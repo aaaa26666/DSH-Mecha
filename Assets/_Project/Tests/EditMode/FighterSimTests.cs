@@ -340,6 +340,29 @@ namespace DSH.Tests.EditMode
         }
 
         [Test]
+        public void StepForcesFacingTowardLockedTargetBeforeMoving()
+        {
+            SimConfig cfg = TestMovesets.Config();
+            var world = new SimWorld(cfg);
+            FighterSim f = world.AddFighter(TestMovesets.Standard(), 2000, Vec2.Zero, -MechMath.Pi * 0.5f);
+            world.AddFighter(TestMovesets.Standard(), 2000, new Vec2(0f, 10f), 0f);
+            world.EnableLockOn();
+
+            // 先推一帧让锁定写入瞄准轴（目标在 +Y → π/2），再把机体朝向强制设为背对目标（-π/2）
+            world.Step(new[] { InputFrame.Empty(0), InputFrame.Empty(0) });
+            f.PlaceAt(Vec2.Zero, 0f, -MechMath.Pi * 0.5f);
+
+            // 双击右侧方向触发侧向 Step
+            world.Step(new[] { Dir(1, 1, 0), InputFrame.Empty(1) });
+            world.Step(new[] { InputFrame.Empty(2), InputFrame.Empty(2) });
+            world.Step(new[] { Dir(3, 1, 0), InputFrame.Empty(3) });
+
+            Assert.AreEqual(FighterState.Step, f.State, "双击触发 Step");
+            Assert.AreEqual(f.LockFacing, f.Facing, 1e-4f, "Step 起手必须先强制面向当前锁定目标");
+            Assert.Greater(f.Velocity.X, 1f, "面向锁定目标后仍按摇杆右侧（+X）执行侧向 Step 位移");
+        }
+
+        [Test]
         public void StepEndsIntoRecoveryThenIdle()
         {
             FighterSim f = NewFighter(out SimConfig cfg);
@@ -359,6 +382,46 @@ namespace DSH.Tests.EditMode
             Assert.GreaterOrEqual(ticks, cfg.StepFrames, "至少走完位移段");
             Assert.IsFalse(f.Invulnerable, "Step 结束后无敌帧清除");
             Assert.IsTrue(f.Boost.IsFull, "S5.2：地上 Step 结束立即回满");
+        }
+
+        [Test]
+        public void AirStepMovesHorizontallyAndHoversDuringRecoveryThenFalls()
+        {
+            FighterSim f = NewFighter(out SimConfig cfg);
+            f.PlaceAt(Vec2.Zero, 10f, 0f);
+            // 先下落几帧制造负向垂直速度，验证空中 Step 能立刻刹停下坠
+            for (int i = 0; i < 4; i++) Idle(f);
+            Assert.Less(f.VerticalSpeed, 0f);
+
+            // 双击方向触发空中 Step
+            f.Tick(Dir(f.ElapsedFrames, 0, 1));
+            Idle(f);
+            float heightBeforeStep = f.Height;
+            f.Tick(Dir(f.ElapsedFrames, 0, 1));
+
+            Assert.AreEqual(FighterState.Step, f.State, "空中双击触发 Step");
+            Assert.AreEqual(0f, f.VerticalSpeed, 1e-4f, "空中 Step 起手必须清零垂直速度");
+            Assert.AreEqual(heightBeforeStep, f.Height, 1e-4f, "空中 Step 起手不掉高度");
+
+            int movingFrames = 0;
+            int recoveryFrames = 0;
+            int guard = 0;
+            while (f.State == FighterState.Step && guard++ < 100)
+            {
+                Assert.AreEqual(heightBeforeStep, f.Height, 1e-4f, "空中 Step 位移与硬直全程保持滞空不掉高度");
+                Assert.AreEqual(0f, f.VerticalSpeed, 1e-4f);
+                if (f.Velocity.SqrLength > 0.01f) movingFrames++;
+                else recoveryFrames++;
+                Idle(f);
+            }
+
+            Assert.GreaterOrEqual(movingFrames, cfg.StepFrames - 1, "空中 Step 应有完整水平位移段");
+            Assert.GreaterOrEqual(recoveryFrames, cfg.GroundStepRecoveryFrames - 1, "空中 Step 应有滞空硬直段");
+            Assert.AreEqual(FighterState.Fall, f.State, "空中 Step 硬直结束后应切入 Fall 自由下落（不是 Idle）");
+
+            float heightAtEnd = f.Height;
+            for (int i = 0; i < 5; i++) Idle(f);
+            Assert.Less(f.Height, heightAtEnd, "切入 Fall 后重力恢复接管");
         }
 
         [Test]

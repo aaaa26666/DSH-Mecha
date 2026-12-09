@@ -26,6 +26,7 @@ namespace DSH.Simulation
         internal int ThreatenedFighter = -1;
         internal bool SawEvasion;
         internal bool LandedHit;
+        internal bool SpawnedProjectile;
 
         private readonly List<int> _contacts = new List<int>();
         internal bool AlreadyTouched(int index) => _contacts.Contains(index);
@@ -36,6 +37,7 @@ namespace DSH.Simulation
             hash = SimHash.Mix(hash, ThreatenedFighter);
             hash = SimHash.Mix(hash, SawEvasion ? 1 : 0);
             hash = SimHash.Mix(hash, LandedHit ? 1 : 0);
+            hash = SimHash.Mix(hash, SpawnedProjectile ? 1 : 0);
             hash = SimHash.Mix(hash, _contacts.Count);
             foreach (int index in _contacts) hash = SimHash.Mix(hash, index);
             return hash;
@@ -79,7 +81,20 @@ namespace DSH.Simulation
 
         /// <summary>取消窗口是否允许取消到某个具体招式 id。</summary>
         public bool CanCancelToMove(string moveId) =>
-            CancelWindowOpen && moveId != null && _cancelTargets.Contains(moveId);
+            CancelWindowOpen && moveId != null && _cancelTargets.Contains(moveId.ToLowerInvariant());
+
+        /// <summary>取消窗口是否允许取消到目标招式（支持具体招式 id，或类别标签 melee / special）。</summary>
+        public bool CanCancelToMove(MoveRow target)
+        {
+            if (!CancelWindowOpen) return false;
+            if (!string.IsNullOrEmpty(target.Id) && _cancelTargets.Contains(target.Id.ToLowerInvariant()))
+                return true;
+            if (target.Type == MoveType.Melee && _cancelTargets.Contains("melee"))
+                return true;
+            if (target.Type == MoveType.Special && _cancelTargets.Contains("special"))
+                return true;
+            return false;
+        }
 
         /// <summary>推进一帧。</summary>
         public void Advance() => Frame++;

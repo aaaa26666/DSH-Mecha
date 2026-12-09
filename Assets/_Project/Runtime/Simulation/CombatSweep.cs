@@ -27,6 +27,9 @@ namespace DSH.Simulation
             return NearOrigin(a, b, radius) || NearOrigin(b, c, radius);
         }
 
+        /// <summary>相对位移线段 (from → to) 是否进入原点周围 radius 球内（用于独立飞行弹丸连续防穿模碰撞）。</summary>
+        public static bool SegmentHitsSphere(Vec3 from, Vec3 to, float radius) => NearOrigin(from, to, radius);
+
         private static bool NearOrigin(Vec3 from, Vec3 to, float radius)
         {
             Vec3 v = to - from;

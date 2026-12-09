@@ -59,6 +59,8 @@ namespace DSH.Simulation
             new CancelRule(FighterState.BoostDash, CancelTag.Shoot,    0.05f),
             // BD → 格斗：比射击更晚，前冲接格斗要过半段。
             new CancelRule(FighterState.BoostDash, CancelTag.Melee,    0.50f),
+            // BD → Step：允许在 BD 推进中直接双击方向用 Step 取消。
+            new CancelRule(FighterState.BoostDash, CancelTag.Step,     0.00f),
 
             // ---- BD 收尾段（DashEnd）----
             // 滑行段随时能再喷（真·变向），这是 BD 连段的基础。
