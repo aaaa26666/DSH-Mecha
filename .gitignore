@@ -31,11 +31,24 @@ Tests/PureDotnet/obj/
 *.blend1
 *.blend2
 *~.blend
+*.blend1.meta
+
+# ─── Tuanjie Codely CLI 本地工具状态 ────────────────────────────
+# 含 UnityInsight 索引库（数百 MB）、扩展包缓存与会话记忆，均属本机个人状态，不入库。
+# 注意：Packages/manifest.json 里的 file:../.codely-cli/... 引用需在 clone 后本地装一次
+# Tuanjie Codely 工具链才会解析成功，详见 README「环境依赖」。
+/.codely-cli/
+
+# ─── Unity 崩溃恢复场景（编辑器自动生成，非工程资产）──────────────
+/Assets/_Recovery/
+/Assets/_Recovery.meta
 
 # ─── 录屏（只留结论进文档，视频不进仓库，见 PROCESS §5.7）────────
 docs/captures/*.mp4
 docs/captures/*.mov
 docs/captures/*.mkv
+# 录屏档目录只放证据图与结论；模型正本在 Assets/ 内，不在该目录留副本
+docs/captures/**/*.fbx
 
 # ─── 动画姿态出图（诊断产物，可随时用 DSH/美术/8 重生成，不入库）──
 docs/captures/anim-poses/
