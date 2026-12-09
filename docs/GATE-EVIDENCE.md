@@ -354,7 +354,7 @@ csc Runtime+Editor ... exit=0    （0 error，0 warning）
 | `G2-13` CSV → SO 导入器 | **已过**（`CsvImportUpdatesAssetAndRejectsInvalidHitbox` 在 Unity 批处理下执行：改 CSV → 资产跟着变；`hitbox_to` 越界 → 报 `moves.csv: …行 2…hitbox_to`，资产保持旧值） |
 | `G2-14` 首个可玩里程碑 | 场景生成器已就位，未实机跑通、无录屏 |
 | `G2-15` 改前改后录屏 | 目录与命名/清单已建立（[captures/README.md](captures/README.md)）；**6 段录屏本身待录** |
-| `GM-*` 美术产线 | 未开工 |
+| `GM-*` 美术产线 | **部分已过（2026-12-08）**：`GM-1` 由 `Gm1HumanoidRetargetTests` 三条断言覆盖（双骨架 Avatar / 14 项剪辑 + C4 零转移 / 重定向不破形），Unity 层全绿；`GM-3` 由 `Gm3SecondaryPhysicsIsolationTests` 覆盖（7 条次级骨链 + 零 PhysX/Rigidbody/Cloth）。`GM-2`/`GM-4`/`GM-5`/`GM-6`/`GM-7` 仍未验 |
 
 ## 2026-12-06 · G2 训练场复核
 

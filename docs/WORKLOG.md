@@ -8,6 +8,173 @@
 
 ---
 
+## 2026-12-08 · BD/走路朝向跟随（临界阻尼 + 转身侧倾）
+
+### 结论
+
+需求经六轮澄清定稿。每轮的理解偏差都记下来，避免后人重踩：
+
+| 轮次 | 我的实现 | 用户指出的问题 |
+| --- | --- | --- |
+| 1 | 横滚侧倾（roll） | **不是侧倾，是身体转向侧面** |
+| 2 | 单次转身 76.5°，松手即回正 | 前-左-后是连续过程 |
+| 3 | 每次 BD 叠 90° + 吸附 | **不是累积台阶，是平滑转身；朝永远朝输入** |
+| 4 | 平滑跟随 + BD 后保持 | **转向生硬；走路也要跟输入** |
+| 5 | 度/秒限速跟随 + 走路跟随 | **还是硬** |
+| 6（本批） | **临界阻尼 + 转身侧倾** | — |
+
+最终语义：
+
+1. **BD 时朝向永远朝输入方向**，平滑跟随。
+2. **BD 结束后保持当前朝向**，直到用武装或下一次 BD / 走路改变。
+3. **走路也跟随输入方向**。
+
+### 「还是硬」的两个真根因（本批）
+
+上一版把「生硬」当成速率问题，只调了快慢 —— 那是错的。真正的两个原因：
+
+**① 定速限幅（linear clamp）两端速度突变**
+
+`FollowTurnTowards` 是"每帧最多转 N 度"。它在离目标远时以**恒定角速度**直线逼近，
+到位那一帧**骤然停住**：起步瞬间满速、到位瞬间归零。两端都不连续，观感就是"喀"一下。
+调速率只能改"喀"的时长，改不掉那两处突变。
+
+改为**临界阻尼**（`CriticalDampTurn`）：起步从 0 角速度加速、接近目标自然减速、不过冲。
+实测角速度曲线：`449.8 → 902.6 → 652.0 → 377.9 → 198.3 → 98.3 → 47.0 → 21.9 → 10.0 → 0`
+—— 加速段与减速段都真实存在。
+
+**② 只转 yaw 像绕脚底原地旋转的转盘**
+
+即使速度曲线平滑，纯 yaw 旋转也没有重心 —— 机体像转盘一样硬转。这是"硬"的主因，比速率影响更大。
+真人与机体转身会先把重心压向转身方向，所以新增**转身侧倾（banking）**：
+侧倾角 = 当前角速度 / 满速阈值 × 上限（14°）。用角速度而非目标差值，
+天然做到"起步渐入、到位渐出"，不需要额外曲线。
+
+### 另一个必须处理的坑：指数尾巴
+
+临界阻尼的收敛是**指数尾巴** —— 永远逼近但到不了。实测响应 0.13s 时，前 12 帧已转掉 146°，
+可 146°→180° 要再爬 40+ 帧。那 40 帧观感是"最后一点卡住不动"。
+
+修法：加 `snapEpsilonDegrees = 0.5°` 吸附（残余角小于阈值时直接对齐并清角速度）。
+收尾帧数从 60 帧降到 36 帧，且 0.5° 在视觉上已对齐，吸附看不出来。
+
+### 实测
+
+- 静态门禁：`[gates] PASS (C1/C2/C3/privacy, 27 simulation files scanned)`
+- fast 层：**288 / 288 通过**
+- Unity 层：**299 / 299 通过**
+- 关键断言：
+  - `CriticalDampStartsFromZeroVelocityNotFullSpeed`：首帧只转 7.5°（过去是满速 60°）
+  - `CriticalDampDeceleratesNearTargetWithoutOvershoot`：必须有减速段、不得过冲
+  - `CriticalDampHalfTurnTakesAboutQuarterSecondToThirdSecond`：0.3s < 半圈 < 0.9s
+  - `CriticalDampCrossesSeamTheShortWay`：跨 ±180 走短边
+  - `TurnBankFollowsAngularVelocityBothWays`：侧倾跟角速度同号，停住归零
+  - `WalkFacingFollowsVelocityDirection`：走路转到速度方向
+  - `HeldFacingStaysPutAcrossManyIdleFrames` / `NextDashOverridesHeldFacing`：保持语义
+- 逐帧出图（`docs/captures/anim-poses/bd-turn/`，16 张，含加速与减速段）：
+
+  | 帧 | 朝向° | 角速度°/s | 侧倾° |
+  | --- | --- | --- | --- |
+  | 0 | 7.5 | 449.8 | 14.0 |
+  | 4 | 63.8 | 902.6 | 14.0 |
+  | 8 | 114.6 | 652.0 | 14.0 |
+  | 12 | 146.2 | 377.9 | 12.6 |
+  | 16 | 163.4 | 198.3 | 6.6 |
+  | 20 | 172.1 | 98.3 | 3.3 |
+  | 28 | 178.3 | 21.9 | 0.7 |
+  | 36 | 180.0 | 0.0 | 0.0 |
+
+  已看图确认 64°/146° 两帧都带侧倾，转身有重心感。
+
+### 改动清单
+
+| 文件 | 改动 |
+| --- | --- |
+| `Simulation/BoostDash.cs` | 新增 `CriticalDampTurn`（含吸附阈值）与 `RemainingAngleDegrees`；保留 `FollowTurnTowards` 供测试对照 |
+| `Presentation/FighterView.cs` | 新增 `boostDashTurnResponseSeconds = 0.13`、`walkTurnResponseSeconds = 0.11`、`maxTurnBankDegrees = 14`、`turnBankFullSpeedDegPerSec = 420`、`_turnVelocity`；四情形改走阻尼；保持分支清角速度；旋转叠 `roll + turnBank` |
+| `Tests/EditMode/BoostDashLateralTests.cs` | 共 27 条（新增阻尼 6 条 + banking 1 条） |
+| `Editor/GmBoostDashPoseShooter.cs` | 改为逐帧推进（60 帧内每 4 帧一张），输出角速度与侧倾列 |
+
+### 刻意未做
+
+| 项 | 为什么不做 |
+| --- | --- |
+| 用缓动曲线（ease-in-out）代替阻尼 | 缓动需要预先知道总转角，而目标是每帧变化的（玩家摇杆），阻尼更适合持续跟随 |
+| 侧倾做进动画剪辑 | 那是美术侧；现在用 Transform 侧倾，能立刻上机验证手感 |
+| Step 也跟随输入 | `TryBeginStep` 不记录方向，要改模拟层 |
+
+### 待人工决定
+
+1. **响应时间 0.13s（BD）/ 0.11s（走路）是否合适**：要更跟手就往 0.09 调，更缓就 0.18。
+2. **侧倾 14° 是否够**：现在满速阈值 420°/s。
+3. **防御是否回正**：现在 Attack/Guard/Awaken 都回正。
+4. **转身时是否切侧向/背向动画剪辑**：现在只转 Transform。
+
+---
+
+## 2026-12-08 · 角色状态机动画调试：Root Transform 语义修正、动捕彻底移除、UniMate 姿态门禁
+
+### 结论
+
+上机反馈"状态机动画不对"的真实原因有四层，逐层定位后全部修掉：
+
+1. **`down` 倒地永远躺不下去（`GM-1` 失败的根因）**。`anim_common_locomotion.fbx` 的 `RootT.y` 曲线本身是健康的
+   （`down` 从 0.990 降到 0.169，即 0.82m 的下沉），但导入配置 `keepOriginalPositionY = true` 会用**绑定高度顶掉
+   动画的绝对 Y 值**，这条曲线被整段丢弃 —— 实测 `headY` 恒在 0.96~0.98（绑定髋高 0.977），头最低只到 1.11m。
+   四组合对照实验（A 基线 / B lockY+feet / C keepY=false / D lockY+keepY）结论：
+   **B = `lockRootHeightY=true` + `heightFromFeet=true`**（得分 5/5），`down` 头顶压到 0.275m，站立髋高与绑定差仅 0.010m。
+   C 组合（只改 `keepOriginalPositionY=false`）会让整具身体下沉 0.9m（脚穿地 0.82m），单独用不可行。
+2. **动捕素材彻底移除**。按用户明确要求删除 `Assets/_Project/Art/Animations/Mixamo/`（14 个 `X_Bot_*.fbx`）与
+   `.gitignore` 中对应条目，并新增 `AnimationSourceGuardTests` 把"不得回流"变成编译期可执行断言（此前只有注释与 gitignore）。
+3. **UniMate 动作集大部分不可用**。6 条剪辑里有 5 条躯干被压扁（`idle` 72%、`run` 72%、`fall` 42%，
+   `jump` / `boost` 出现**负值**即头低于髋部），只有 `walk` 合格。这类坏姿态光看曲线看不出来，必须量姿态。
+4. **新增姿态门禁 `UniMatePoseGate`**：判据必须在**目标骨架**（`chr_hibiki`）上取 —— UniMate 自有骨架绑定头高只有
+   0.6m，按它算 `idle` 是"通过"的，但实际播在 1.417m 的 Hibiki 上。改用"躯干长度不得低于绑定的 80%"作为主判据
+   （不受腿/手臂姿势影响），配合站立类 90~115%、空中类 60~250% 与防下沉检查。不通过就自动回退原生剪辑，**绝不静默采用**。
+
+### 实测
+
+- 静态门禁：`.\run-tests.ps1` → `[gates] PASS (C1/C2/C3/privacy, 27 simulation files scanned)`
+- fast 层：**253 / 253 通过**
+- Unity EditMode 层：**264 / 264 通过**（此前 `AllFourteenLocomotionClipsRetargetToSecondSkeletonWithoutDeformation` 因 `down` headY=1.296 > 1.15 失败，修正后通过）
+- `docs/MEASURE.md` 漂移守卫：`-UpdateMeasure` 确认无漂移
+- 姿态出图：120 张（10 条剪辑 × 6 帧 × 2 套骨架），118/120 唯一哈希 —— 证明逐帧姿态确实不同
+- 门禁输出：UniMate 接入 **1 / 6** 条（仅 `walk`），其余 5 条明确拒绝并回退
+
+### 改动清单
+
+| 文件 | 改动 |
+| --- | --- |
+| `Editor/Gm1AnimationPipelineTool.cs` | Root Transform 改为 `lockRootHeightY=true` + `heightFromFeet=true`（两处：原生与 UniMate）；`LoadAllCommonClips` 接入 `UniMatePoseGate`；接入计数日志改为真实采纳数 |
+| `Editor/UniMatePoseGate.cs` | 新增。姿态门禁：目标骨架上量躯干长度 / 站立比 / 下沉，返回拒绝理由 |
+| `Editor/GmAnimationDiagnostics.cs` | 新增。逐剪辑×双骨架多时刻高度采样 |
+| `Editor/GmAnimationPoseShooter.cs` | 新增。CPU 骨架投影出图（batchmode 无 GPU 蒙皮，`cam.Render()` 会返回同图） |
+| `Editor/GmAnimationMotionAudit.cs` | 新增。动作幅度审计 + 槽位来源清单 |
+| `Editor/GmRetargetAttribution.cs` | 新增。自有骨架 vs 目标骨架归因对照 |
+| `Editor/GmClipCurveAudit.cs` | 新增。`RootT`/`RootQ` 肌肉曲线原始审计 |
+| `Editor/GmRootTransformSemantics.cs` | 新增。四组合对照实验 + 自动写回最佳组合 |
+| `Editor/GmLocomotionNativeAudit.cs` / `GmUnimateRootMotionExperiment.cs` / `GmUnimateRootMotionRevert.cs` | 新增。探索期工具（实验已回退到基线） |
+| `Tests/EditMode/AnimationSourceGuardTests.cs` | 新增 4 条：动捕不得回流 / 剪辑来源限于 Common / C4 零转移线 / Bridge 常量与状态槽一致 |
+| `.gitignore` | 移除 Mixamo 忽略条目（素材已删除） |
+| `Assets/_Project/Art/Animations/Mixamo/` | **删除**（14 个 `X_Bot_*.fbx` + meta） |
+
+### 刻意未做
+
+| 项 | 为什么不做 |
+| --- | --- |
+| 用导入开关"修好" UniMate 的 5 条坏剪辑 | 已证伪：躯干 42%~负值属于素材本身姿态错误，任何 Root Transform 组合都救不回来。已把它们挡在状态机外 |
+| 重新生成 UniMate 动作 | 需要用户的 `unimate_motion_generate` 额度与素材方向判断，属人工决策 |
+| 把手感参数（`S6`/`S7`）一并调 | 动画链路刚修好，手感必须在此基线上重新上机看，不在同一批做 |
+| 补 G2 六段录屏 | 需人上机验证，程序摆不出来 |
+
+### 待人工决定
+
+1. **`walk` 之外 5 条 UniMate 动作是否重做**：现在状态机跑的是"原生剪辑 + walk 用 UniMate"的混合状态，可正常玩；
+   要统一成"全部 UniMate"需先让模型那边产出姿态正确的动作。
+2. **`GM-7` 朝向看图确认**：姿态图已出（`docs/captures/anim-poses/`），朝向是否正确仍由人判断。
+
+---
+
 ## 2026-12-07 · 阶段 2 收尾：EXVS2IB 镜头手感校准、空中 Zunda、悬停防御与 SF6 帧数表
 
 ### 结论
