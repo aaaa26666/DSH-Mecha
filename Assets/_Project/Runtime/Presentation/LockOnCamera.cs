@@ -109,6 +109,26 @@ namespace DSH.Presentation
         /// <summary>当前 Near ↔ Far 构型混合比（0 = 近身构型，1 = 远距构型；HUD 用）。</summary>
         public float CurrentRigBlend { get; private set; }
 
+        /// <summary>基础垂直视野（度），供游戏内镜头调试器实时微调。</summary>
+        public float BaseFov
+        {
+            get => _baseFov > 1f ? _baseFov : (_camera != null ? _camera.fieldOfView : 45f);
+            set => _baseFov = Mathf.Clamp(value, 20f, 90f);
+        }
+
+        /// <summary>当前实际输出垂直 FOV（含冲刺/步进 FOV 冲击）。</summary>
+        public float EffectiveFov => _camera != null ? _camera.fieldOfView : BaseFov;
+
+        /// <summary>当前相机俯视角度（度，向下看为正）。</summary>
+        public float CurrentPitchDegrees
+        {
+            get
+            {
+                float x = transform.eulerAngles.x;
+                return x > 180f ? x - 360f : x;
+            }
+        }
+
         public void SetTarget(Transform t) => fallbackTarget = t;
 
         public void SetDriver(SimulationDriver d) => driver = d;

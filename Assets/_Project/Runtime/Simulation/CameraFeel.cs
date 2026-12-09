@@ -406,6 +406,10 @@ namespace DSH.Simulation
             CameraArm near = ComposeArm(
                 CameraReference.NearNormal, CameraReference.NearLookDown, CameraReference.NearLookUp,
                 lookBlend, cfg);
+            if (cfg.CameraMaxNormalPitchDegrees > 0f && lookBlend >= 0f && near.PitchDegrees > cfg.CameraMaxNormalPitchDegrees)
+            {
+                near = new CameraArm(near.Distance, cfg.CameraMaxNormalPitchDegrees, near.Side);
+            }
             CameraArm far = ComposeArm(
                 CameraReference.FarNormal, CameraReference.FarLookDown, CameraReference.FarLookUp,
                 lookBlend, cfg);
@@ -420,7 +424,7 @@ namespace DSH.Simulation
         ///   ③ 相机不许穿地（仰视构型的 Up 是负的，压到地面以下会被地面挡住）。
         /// </summary>
         public static CameraArm ArmFor(float separation, float heightDelta, SimConfig cfg)
-            => Resolve(RawArmFor(separation, heightDelta, cfg), separation, cfg);
+            => Resolve(RawArmFor(separation, heightDelta, cfg), separation, heightDelta, cfg);
 
         /// <summary>单套构型 → 臂（不做任何后处理）。</summary>
         public static CameraArm RawArm(CameraRig rig, SimConfig cfg)
@@ -434,8 +438,11 @@ namespace DSH.Simulation
                 rig.Side);
         }
 
-        /// <summary>后处理：贴脸拉远、斜距钳制、穿地保护。</summary>
+        /// <summary>后处理：臂长缩放、贴脸拉远、正常视角俯角封顶、斜距钳制、穿地保护。</summary>
         public static CameraArm Resolve(CameraArm raw, float separation, SimConfig cfg)
+            => Resolve(raw, separation, 0f, cfg);
+
+        public static CameraArm Resolve(CameraArm raw, float separation, float heightDelta, SimConfig cfg)
         {
             float nearPull = separation < cfg.LockCameraReferenceSeparation
                 ? (cfg.LockCameraReferenceSeparation - separation) * cfg.LockCameraNearPullPerMeter
@@ -446,7 +453,8 @@ namespace DSH.Simulation
             float pullCap = MechMath.Max(0f, cfg.LockCameraNearPullMax);
             if (nearPull > pullCap) nearPull = pullCap;
 
-            float distance = MechMath.Clamp(raw.Distance + nearPull,
+            float scale = cfg.CameraDistanceScale > 0.05f ? cfg.CameraDistanceScale : 1f;
+            float distance = MechMath.Clamp(raw.Distance * scale + nearPull,
                 cfg.LockCameraMinDistance, cfg.LockCameraMaxDistance);
 
             // 高度 = 锚高 + distance × sin(pitch) ≥ CameraMinHeightAboveGround

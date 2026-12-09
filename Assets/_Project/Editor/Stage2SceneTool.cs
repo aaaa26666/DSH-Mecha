@@ -177,6 +177,12 @@ namespace DSH.Editor
             hudSo.FindProperty("driver").objectReferenceValue = driver;
             hudSo.ApplyModifiedPropertiesWithoutUndo();
 
+            CameraTunerOverlay tuner = driverGo.AddComponent<CameraTunerOverlay>();
+            var tunerSo = new SerializedObject(tuner);
+            tunerSo.FindProperty("driver").objectReferenceValue = driver;
+            tunerSo.FindProperty("lockCamera").objectReferenceValue = cam.GetComponent<LockOnCamera>();
+            tunerSo.ApplyModifiedPropertiesWithoutUndo();
+
             EditorSceneManager.MarkSceneDirty(scene);
             EditorSceneManager.SaveScene(scene, ScenePath);
             AssetDatabase.Refresh();
@@ -283,7 +289,8 @@ namespace DSH.Editor
             var camGo = new GameObject("Main Camera");
             camGo.tag = "MainCamera";
             Camera cam = camGo.AddComponent<Camera>();
-            cam.fieldOfView = 65f;
+            // 实机微调定档焦段：42.0°
+            cam.fieldOfView = 42.0f;
             camGo.AddComponent<AudioListener>();
 
             // 锁定相机：有目标时两人入画，无目标时退回背后跟随（= 增量 1 的 CameraFollow 行为）
@@ -294,13 +301,10 @@ namespace DSH.Editor
             // 震动（本家 ShakeEffectSetting 六档）：由 LockOnCamera 每帧 Advance，自己不起 Update
             camGo.AddComponent<CameraShake>();
 
-            // 初始机位直接照本家 Near 构型 (0, 5.96, −4.93)，
-            // 与 LockCameraSolver 的默认解一致 —— 第一帧不需要 SmoothDamp 从别处"飞"过来。
-            Vector3 start = target.position
-                            + Vector3.up * CameraReference.NearNormalOffsetUp
-                            - target.forward * CameraReference.NearNormalOffsetBack;
+            // 初始机位对标实机微调定档构图（锚高 1.55m、臂长 ~3.8m）
+            Vector3 start = target.position + Vector3.up * 2.4f - target.forward * 3.6f;
             camGo.transform.position = start;
-            camGo.transform.LookAt(target.position + Vector3.up * CameraReference.NearAnchorHeight);
+            camGo.transform.LookAt(target.position + Vector3.up * 1.55f);
             return cam;
         }
     }

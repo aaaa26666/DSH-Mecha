@@ -337,45 +337,47 @@ namespace DSH.Simulation
         // 塞进一个个标量字段只会让它们对不上。原值在 `CameraReference`。
 
         /// <summary>锁定相机的最小斜距（§5.4 硬规则，不可低于）。</summary>
-        public float LockCameraMinDistance = 2.5f;
+        public float LockCameraMinDistance = 2.50f;
 
         /// <summary>锁定相机的最大斜距（两机贴脸时拉远到的上限）。</summary>
         public float LockCameraMaxDistance = 14f;
 
         /// <summary>
         /// 基准分离距离（米）：<b>两个作用</b>——① 小于它开始"贴脸拉远"；② Near → Far 构型插值的起点。
+        /// 实机微调定档：6.0m。
         /// </summary>
-        public float LockCameraReferenceSeparation = 10f;
+        public float LockCameraReferenceSeparation = 6.0f;
 
         /// <summary>
         /// 近身贴脸时的拉远系数：每近 1m 把臂长加长多少米。
-        /// 本家**没有这一条**（它的 Near 构型是固定 offset），是我方 §5.4"两人都要在画面里"的要求。
         /// </summary>
-        public float LockCameraNearPullPerMeter = 0.45f;
+        public float LockCameraNearPullPerMeter = 0.15f;
 
         /// <summary>
-        /// 贴脸拉远的**上限**（米）。
-        ///
-        /// 没有上限时，BD 冲向目标会让 booming 一路从 7.1 涨到 11.6（贴脸 +4.5m）——
-        /// 相机在 0.4 秒内被推开 4 米，观感是"镜头飞出去"；一旦越过目标开始远离，
-        /// nearPull 消失，相机又被拉回来，就是"然后又突然回正"。
-        /// 限 2 米：足够让两人入画，但不会把镜头甩到远处。
+        /// 贴脸拉远的**上限**（米）：实机微调定档 1.25m。
         /// </summary>
-        public float LockCameraNearPullMax = 2f;
+        public float LockCameraNearPullMax = 1.25f;
 
         /// <summary>
-        /// 完全切到 Far 构型的分离距离（米）。本家没给切换阈值（只给了 `Near.Distance = 0.001` /
-        /// `Far.Distance = 40` 两个含义不明的值），这个数是我方推定的。
+        /// 臂长缩放系数：实机微调定档 0.57x（贴合本家近中距占屏比例）。
         /// </summary>
-        public float CameraRigFarSeparation = 32f;
+        public float CameraDistanceScale = 0.57f;
 
         /// <summary>
-        /// 注视点锚高度（米，脚底起算）。本家 5.96 − 5.13 = <b>0.83</b>：
-        /// 注视点钉在自己身上、比胸口还低一点，不跟着目标跑。
-        /// （Near/Far 各有一套 `AimPointPosition`，Far 的向上 7.0 语义与 Near 冲突，
-        ///   见 项目私有标定文档「未采用的本家值」—— 所以锚高统一走这一个字段。）
+        /// 平地正常视角的俯角上限（度）：实机微调定档 31.6°。
+        /// 目标位于脚下时（LookDown）仍可按高差继续下压。
         /// </summary>
-        public float LockCameraAnchorHeight = CameraReference.NearAnchorHeight;
+        public float CameraMaxNormalPitchDegrees = 31.6f;
+
+        /// <summary>
+        /// 完全切到 Far 构型的分离距离（米）：实机微调定档 10.5m。
+        /// </summary>
+        public float CameraRigFarSeparation = 10.5f;
+
+        /// <summary>
+        /// 注视点锚高度（米，脚底起算）：实机微调定档 1.55m，让角色稳落画面下方气槽上方、敌机居中偏上。
+        /// </summary>
+        public float LockCameraAnchorHeight = 1.55f;
 
         /// <summary>相机最低离地高度（米）：仰视构型想把机位压到地面以下时，压到这里为止。</summary>
         public float CameraMinHeightAboveGround = 0.6f;
@@ -392,8 +394,8 @@ namespace DSH.Simulation
         /// <summary>远战分离（米）：大于它时注视点完全交给目标，保证目标不出画。</summary>
         public float LockCameraLookAtFarSeparation = 30f;
 
-        /// <summary>近战时的注视点目标权重（0 = 只看自己）。取 0.12 而非 0：机身别正压画面中心。</summary>
-        public float LockCameraLookAtTargetWeight = 0.12f;
+        /// <summary>近战时的注视点目标权重（0 = 只看自己）：实机微调定档 0.33。</summary>
+        public float LockCameraLookAtTargetWeight = 0.33f;
 
         /// <summary>远战时的注视点目标权重（1 = 只看目标）。</summary>
         public float LockCameraLookAtMaxWeight = 0.75f;
@@ -438,7 +440,7 @@ namespace DSH.Simulation
         /// 低于此值会把锁定目标甩出画面外。取 240°/s（与本家 SwitchDuration = 0.66s
         /// 对应 180° 约 270°/s 同量级）：贴身横 BD 绝不丢目标，180° 切锁仍平滑约 0.75s。
         /// </summary>
-        public float CameraYawTurnDegreesPerSecond = 240f;
+        public float CameraYawTurnDegreesPerSecond = 289.6f;
 
         /// <summary>垂直跟随阻尼（秒）。本家 FollowDampingTimeVertical = 0.02：纵向比横向更快（不晃）。</summary>
         public float CameraFollowDampingVertical = CameraReference.FollowDampingVertical;
@@ -448,13 +450,13 @@ namespace DSH.Simulation
         /// EXVS2IB 过热着地实测（`146–148s`）：角色在画面内自然下沉约 7%，但相机高度几乎不跟着点头，
         /// 锁定目标稳钉在上中区。用更柔和的阻尼承接落地重量感，避免相机下砸。
         /// </summary>
-        public float CameraLandingVerticalDamping = 0.14f;
+        public float CameraLandingVerticalDamping = 0.09f;
 
         /// <summary>
         /// 横向 BD/Step 时的最大弹性侧向滞后量（米）。
         /// 克制取 0.55m：既给横向 BD 提供轻微的画面内自机/目标反向错位，又不把目标推向屏幕边缘。
         /// </summary>
-        public float CameraLateralLagMax = 0.55f;
+        public float CameraLateralLagMax = 0.17f;
 
         /// <summary>横向弹性滞后的指数平滑时间常数（秒）：进入平滑、松手约 0.35–0.45s 回正。</summary>
         public float CameraLateralLagSmoothTime = 0.16f;
@@ -519,10 +521,10 @@ namespace DSH.Simulation
         /// EXVS2IB 光流实测 BD 期间画面缩放仅 `p50=0.4%/s, p95=1.9%/s`，故从 2.5° 压至 1.2°（约 +1.8%），
         /// 避免反复 BD 出现呼吸灯式缩放。
         /// </summary>
-        public float CameraFovKickBoost = 1.2f;
+        public float CameraFovKickBoost = 0.44f;
 
-        /// <summary>Step 的 FOV 冲击（度）：短促位移，按比例同步压至 0.6°。</summary>
-        public float CameraFovKickStep = 0.6f;
+        /// <summary>Step 的 FOV 冲击（度）：实机微调定档 1.27°。</summary>
+        public float CameraFovKickStep = 1.27f;
 
         /// <summary>FOV 冲击的**上升**时间常数（秒）。同源项目用 1/22 ≈ 0.045s，跟上要快。</summary>
         public float CameraFovKickTime = 0.045f;

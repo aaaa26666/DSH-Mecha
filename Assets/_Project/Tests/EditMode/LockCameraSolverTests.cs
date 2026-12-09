@@ -88,19 +88,26 @@ namespace DSH.Tests.EditMode
             Assert.Greater(plan.LookAt.X, player.X, "注视点要比自己更靠近目标");
             Assert.Less(plan.LookAt.X, target.X, "注视点不能越过目标");
 
-            // 高度在"自己身上的锚点"到"目标胸口"之间（本家 AimPoint 钉在自己身上偏下 → 锚点 0.83）
-            Assert.GreaterOrEqual(plan.LookAt.Z, cfg.LockCameraAnchorHeight - 1e-3f,
-                "注视点不低于锚点");
-            Assert.LessOrEqual(plan.LookAt.Z, cfg.ChestHeight + 1e-3f,
-                "注视点不高于目标胸口");
-            Assert.Less(cfg.LockCameraAnchorHeight, cfg.ChestHeight,
-                "锚点必须低于胸口，否则'从下往上顶'的构图会消失");
+            // 高度严格落在自机注视锚点与目标胸口之间
+            float low = MechMath.Min(cfg.LockCameraAnchorHeight, cfg.ChestHeight);
+            float high = MechMath.Max(cfg.LockCameraAnchorHeight, cfg.ChestHeight);
+            Assert.GreaterOrEqual(plan.LookAt.Z, low - 1e-3f, "注视点不低于两者下界");
+            Assert.LessOrEqual(plan.LookAt.Z, high + 1e-3f, "注视点不高于两者上界");
+        }
+
+        private static SimConfig RawReferenceConfig()
+        {
+            SimConfig cfg = Config();
+            cfg.CameraDistanceScale = 1f;
+            cfg.CameraMaxNormalPitchDegrees = 0f;
+            cfg.LockCameraAnchorHeight = CameraReference.NearAnchorHeight;
+            return cfg;
         }
 
         [Test]
         public void DefaultRigReproducesTheReverseEngineeredNearConfiguration()
         {
-            SimConfig cfg = Config();
+            SimConfig cfg = RawReferenceConfig();
 
             // 分离 = 基准分离 → 纯 Near 构型，斜距 = 本家臂长 √(4.93² + 5.13²)
             var player = new Vec3(0f, 0f, 0f);
@@ -122,7 +129,7 @@ namespace DSH.Tests.EditMode
         [Test]
         public void FarRigReproducesTheReverseEngineeredFarConfiguration()
         {
-            SimConfig cfg = Config();
+            SimConfig cfg = RawReferenceConfig();
 
             // 分离 ≥ CameraRigFarSeparation → 纯 Far 构型
             var player = new Vec3(0f, 0f, 0f);
@@ -165,7 +172,7 @@ namespace DSH.Tests.EditMode
         [Test]
         public void TargetBelowLiftsTheCameraIntoLookDownRig()
         {
-            SimConfig cfg = Config();
+            SimConfig cfg = RawReferenceConfig();
             var player = new Vec3(0f, 0f, 10f);   // 玩家在高处
             var target = new Vec3(0f, cfg.LockCameraReferenceSeparation, 0f); // 目标在地面
 
@@ -194,7 +201,7 @@ namespace DSH.Tests.EditMode
         [Test]
         public void CameraArmAngleHoldsAcrossTheNearRig()
         {
-            SimConfig cfg = Config();
+            SimConfig cfg = RawReferenceConfig();
 
             // 在 Near 区间内（分离 ≤ 基准），高差为 0 时不切视角构型，臂角应恒等于 46.13°
             for (float separation = 0f; separation <= cfg.LockCameraReferenceSeparation; separation += 1f)
@@ -211,6 +218,25 @@ namespace DSH.Tests.EditMode
                 Assert.AreEqual(CameraReference.NearArmPitchDegrees, degrees, 0.05f,
                     "Near 区间内拉远还是拉近，相机都沿同一条 46° 线走（只有长度变）");
             }
+        }
+
+        [Test]
+        public void CalibratedCloseRangeFramingMatchesExvs2IbScreenshot()
+        {
+            SimConfig cfg = Config();
+            var player = new Vec3(0f, 0f, 0f);
+            var target = new Vec3(0f, 3f, 0f);
+
+            LockCameraPlan plan = LockCameraSolver.Solve(player, 0f, target, cfg);
+            Vec3 anchor = new Vec3(0f, 0f, cfg.LockCameraAnchorHeight);
+            Vec3 toCamera = plan.Position - anchor;
+            float horizontal = MechMath.Sqrt(toCamera.X * toCamera.X + toCamera.Y * toCamera.Y);
+            float pitchDegrees = MechMath.RadiansToDegrees(MechMath.Atan2(toCamera.Z, horizontal));
+
+            Assert.AreEqual(31.6f, pitchDegrees, 0.1f, "近身实机校准俯角应为实机定档 31.6°");
+            Assert.GreaterOrEqual(plan.Distance, 3.5f, "近身斜距不过近");
+            Assert.LessOrEqual(plan.Distance, 5.0f, "近身斜距贴合实机微调定档（CameraDistanceScale=0.57）");
+            Assert.Less(plan.Position.Z, 4.2f, "近身相机高度压低至 ~3.8m，不再从 6m 头顶俯拍");
         }
 
         [Test]

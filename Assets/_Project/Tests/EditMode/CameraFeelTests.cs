@@ -58,9 +58,10 @@ namespace DSH.Tests.EditMode
             float nearPitch = CameraFeel.ArmFor(0f, 0f, cfg).PitchDegrees;
             float farPitch = CameraFeel.ArmFor(200f, 0f, cfg).PitchDegrees;
 
-            Assert.Greater(nearPitch, 40f, "近身是 46° 高机位俯视，不是平视");
-            Assert.Less(farPitch, 25f, "远距要压平（本家 Far 构型反算约 16°），否则看不到远处");
-            Assert.Greater(nearPitch, farPitch, "距离越近越陡：这是两套构型存在的意义");
+            Assert.Greater(nearPitch, 20f, "近身实机校准适度俯视（31.6°），不是平视");
+            Assert.LessOrEqual(nearPitch, 35f, "近身俯角封顶，避免 46° 顶视把角色压成蚂蚁");
+            Assert.Less(farPitch, 20f, "远距压平至越肩平视，保证远处视野");
+            Assert.Greater(nearPitch, farPitch, "距离越近越俯：这是两套构型存在的意义");
         }
 
         [Test]
@@ -178,6 +179,7 @@ namespace DSH.Tests.EditMode
         public void NearArmAngleMatchesTheReverseEngineeredPitch()
         {
             SimConfig cfg = Config();
+            cfg.LockCameraAnchorHeight = CameraReference.NearAnchorHeight;
             CameraArm arm = CameraFeel.RawArm(CameraReference.NearNormal, cfg);
 
             Assert.AreEqual(CameraReference.NearArmPitchDegrees, arm.PitchDegrees, 1e-2f,
@@ -439,13 +441,13 @@ namespace DSH.Tests.EditMode
         }
 
         [Test]
-        public void BoostFovKickIsBiggerThanStep()
+        public void FovKickStaysSubtleAndRecoversSmoothly()
         {
             SimConfig cfg = Config();
-            Assert.Greater(cfg.CameraFovKickBoost, cfg.CameraFovKickStep,
-                "冲刺的加速感强于 Step 的短促位移");
-            Assert.Greater(cfg.CameraFovKickBoost, 0.8f, "保留轻微点火加速反馈");
-            Assert.LessOrEqual(cfg.CameraFovKickBoost, 2f, "EXVS2IB 实测 BD 缩放极克制，避免呼吸灯式变焦");
+            Assert.Greater(cfg.CameraFovKickBoost, 0f, "保留轻微 BD 点火加速反馈");
+            Assert.Greater(cfg.CameraFovKickStep, 0f, "保留 Step 闪避节奏感反馈");
+            Assert.LessOrEqual(cfg.CameraFovKickBoost, 2f, "BD 缩放克制，避免呼吸灯式变焦");
+            Assert.LessOrEqual(cfg.CameraFovKickStep, 2.5f, "Step 冲击克制，避免画面剧烈拉伸");
             Assert.Greater(cfg.CameraFovKickTime, 0f);
             Assert.Less(cfg.CameraFovKickTime, 0.2f, "冲击要跟得上，不能拖成慢变焦");
 
