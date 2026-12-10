@@ -198,11 +198,11 @@ namespace DSH.Simulation
                 {
                     int j = LockOf(i).TargetIndex;
                     FighterSim target = _fighters[j];
-                    Vec3 relative = Vec3.FromPlanar(target.Position - source.Position,
-                        target.Height - source.Height + _cfg.ChestHeight - shot.Row.HitboxHeight);
                     Vec3 aimAxis = AimAxisFor(i, source, shot.Row, Vec2.FromAngle(source.Facing));
-                    if (CombatSweep.Connects(relative, relative, aimAxis,
-                        shot.Row.HitboxReach, shot.Row.HitboxRadius + _cfg.HurtRadius)) shot.ThreatenedFighter = j;
+                    Capsule3 attackBox = BuildAttackHitbox(source, shot.Row, aimAxis);
+                    Capsule3 targetHurt = HurtboxBuilder.ForFighter(target, _cfg);
+                    if (CombatSweep.AttackHitboxHitsHurtbox(attackBox, aimAxis, targetHurt, targetHurt))
+                        shot.ThreatenedFighter = j;
                 }
                 if (shot.ThreatenedFighter >= 0)
                 {
@@ -293,8 +293,8 @@ namespace DSH.Simulation
                 float moveDist = MechMath.Min(stepDist, remaining);
                 proj.Advance(moveDist);
 
-                // 3. 连续扫掠碰撞检测（防高速穿模）
-                float hitRadius = proj.Row.HitboxRadius + _cfg.HurtRadius;
+                // 3. 连续扫掠碰撞检测：弹丸 Hitbox 胶囊 × 目标全身 Hurtbox 胶囊（防高速穿模）
+                Capsule3 projHitbox = ProjectileHitbox(proj);
                 for (int j = 0; j < _fighters.Count; j++)
                 {
                     FighterSim target = _fighters[j];
@@ -302,12 +302,9 @@ namespace DSH.Simulation
                         (proj.Team >= 0 && proj.Team == target.Team))
                         continue;
 
-                    Vec3 prevTargetChest = _previousFeet[j] + new Vec3(0f, 0f, _cfg.ChestHeight);
-                    Vec3 currTargetChest = Vec3.FromPlanar(target.Position, target.Height + _cfg.ChestHeight);
-                    Vec3 relFrom = prevTargetChest - proj.PreviousPosition;
-                    Vec3 relTo = currTargetChest - proj.Position;
-
-                    if (!CombatSweep.SegmentHitsSphere(relFrom, relTo, hitRadius)) continue;
+                    Capsule3 prevHurt = HurtboxBuilder.ForPreviousFrame(_previousFeet[j], target.State, _cfg);
+                    Capsule3 currHurt = HurtboxBuilder.ForFighter(target, _cfg);
+                    if (!CombatSweep.ProjectileHitboxHitsHurtbox(projHitbox, prevHurt, currHurt)) continue;
 
                     Vec2 incomingFrom = proj.PreviousPosition.Planar - target.Position;
                     bool blocked = target.State == FighterState.Guard &&
@@ -371,20 +368,21 @@ namespace DSH.Simulation
                 MoveRow row = move.Row;
                 Vec2 forward = Vec2.FromAngle(source.Facing);
                 Vec3 aimAxis = AimAxisFor(i, source, row, forward);
-                Vec3 height = new Vec3(0f, 0f, _cfg.ChestHeight - row.HitboxHeight);
+                Capsule3 attackHitbox = BuildAttackHitbox(source, row, aimAxis);
                 for (int j = 0; j < _fighters.Count; j++)
                 {
                     FighterSim target = _fighters[j];
                     if (i == j || !target.Alive || target.Invulnerable || move.AlreadyTouched(j) ||
                         (source.Team >= 0 && source.Team == target.Team)) continue;
 
-                    Vec3 from = _previousFeet[j] - _previousFeet[i] + height;
-                    Vec3 to = Vec3.FromPlanar(target.Position - source.Position, target.Height - source.Height) + height;
-                    if (!CombatSweep.Connects(from, to, aimAxis, row.HitboxReach, row.HitboxRadius + _cfg.HurtRadius)) continue;
+                    Capsule3 prevHurt = HurtboxBuilder.ForPreviousFrame(_previousFeet[j], target.State, _cfg);
+                    Capsule3 currHurt = HurtboxBuilder.ForFighter(target, _cfg);
+                    if (!CombatSweep.AttackHitboxHitsHurtbox(attackHitbox, aimAxis, prevHurt, currHurt)) continue;
 
                     bool blocked = target.State == FighterState.Guard &&
                         Vec2.Dot(Vec2.FromAngle(target.Facing), source.Position - target.Position) >= 0f;
-                    if (!blocked) move.LandedHit = true;
+                    if (blocked) move.LandedBlock = true;
+                    else move.LandedHit = true;
                     move.RecordContact(j);
                     _contacts.Add((i, j, row, forward, blocked));
                 }
@@ -396,12 +394,21 @@ namespace DSH.Simulation
                 FighterSim source = _fighters[contact.attacker];
                 FighterSim target = _fighters[contact.victim];
                 MoveRow row = contact.row;
-                if (contact.blocked) target.Blocks++;
+                if (contact.blocked)
+                {
+                    target.Blocks++;
+                    // 格斗打在对方防御上：攻方被弹开并进入不可取消的特殊硬直（盾弾かれ）
+                    if (row.Type == MoveType.Melee)
+                        source.ApplyGuardRecoil(-contact.direction);
+                }
                 else
                 {
+                    Vec2 hitDir = contact.direction;
+                    if (row.Type == MoveType.Melee)
+                        hitDir = AlignMeleePairOnHit(source, target, row, hitDir);
                     source.HitsLanded++;
                     source.DamageDealt += row.Damage;
-                    target.ReceiveAttack(row, contact.direction);
+                    target.ReceiveAttack(row, hitDir);
                 }
                 if (source.HitstopFrames < row.Hitstop) source.ApplyHitstop(row.Hitstop);
                 if (target.HitstopFrames < row.Hitstop) target.ApplyHitstop(row.Hitstop);
@@ -409,12 +416,12 @@ namespace DSH.Simulation
         }
 
         /// <summary>
-        /// 判定射线方向：带 lock_turn 的锁定远程攻击走 3D 指向目标胸口的俯仰轴，
-        /// 解决空中主射因纯水平射线打不中地面目标的问题；近战与无锁仍走水平轴。
+        /// 判定射线方向：带 lock_turn 的锁定招式（远程与近战）均走 3D 指向目标胸口的俯仰轴，
+        /// 解决空中主射或空中俯冲主格在 rush_stop 刹车后因纯水平射线从地面目标头顶挥空的问题；无锁仍走水平轴。
         /// </summary>
         private Vec3 AimAxisFor(int attackerIndex, FighterSim source, MoveRow row, Vec2 forward)
         {
-            if (row.Type == MoveType.Ranged && row.LockTurn)
+            if (row.LockTurn)
             {
                 TargetLock lk = LockOf(attackerIndex);
                 if (lk != null && lk.HasTarget && lk.TargetIndex >= 0 && lk.TargetIndex < _fighters.Count)
@@ -429,6 +436,66 @@ namespace DSH.Simulation
                 }
             }
             return Vec3.FromPlanar(forward, 0f);
+        }
+
+        /// <summary>查询指定机体的全身受击框（Hurtbox 胶囊，只读供表现层调试显示与测试验证）。</summary>
+        public Capsule3 HurtboxOf(int index) => HurtboxBuilder.ForFighter(_fighters[index], _cfg);
+
+        /// <summary>查询指定机体当前活跃的近战/非弹丸远程攻击框（Attack Hitbox 胶囊）。</summary>
+        public bool TryGetActiveAttackHitbox(int index, out Capsule3 hitbox)
+        {
+            hitbox = default;
+            if (index < 0 || index >= _fighters.Count) return false;
+            FighterSim source = _fighters[index];
+            MoveRuntime move = source.Move;
+            if (!source.Alive || source.State != FighterState.Attack ||
+                move == null || move.Row.IsProjectile || !move.HasHitbox || move.Phase != MovePhase.Active)
+                return false;
+
+            Vec2 forward = Vec2.FromAngle(source.Facing);
+            Vec3 aimAxis = AimAxisFor(index, source, move.Row, forward);
+            hitbox = BuildAttackHitbox(source, move.Row, aimAxis);
+            return true;
+        }
+
+        /// <summary>返回飞行弹丸本逻辑帧的扫掠攻击框（Projectile Hitbox 胶囊）。</summary>
+        public static Capsule3 ProjectileHitbox(ProjectileSim proj) =>
+            new Capsule3(proj.PreviousPosition, proj.Position, proj.Row.HitboxRadius);
+
+        private static Capsule3 BuildAttackHitbox(FighterSim source, MoveRow row, Vec3 aimAxis)
+        {
+            Vec3 origin = Vec3.FromPlanar(source.Position, source.Height + row.HitboxHeight);
+            Vec3 tip = origin + aimAxis * row.HitboxReach;
+            return new Capsule3(origin, tip, row.HitboxRadius);
+        }
+
+        /// <summary>
+        /// 近战命中瞬间将攻防双方拉齐（高度对齐、正对朝向、标准贴身间距），
+        /// 确保后续顿帧、受击硬直与连段派生动画严丝合缝。
+        /// </summary>
+        private Vec2 AlignMeleePairOnHit(FighterSim source, FighterSim target, MoveRow row, Vec2 fallbackDir)
+        {
+            Vec2 planar = target.Position - source.Position;
+            float planarDist = planar.Length;
+            Vec2 dir = planarDist > 1e-4f ? planar / planarDist : fallbackDir;
+            if (dir.SqrLength <= 1e-6f) dir = Vec2.FromAngle(source.Facing);
+
+            float attackerFacing = MechMath.Atan2(dir.Y, dir.X);
+            float victimFacing = MechMath.Atan2(-dir.Y, -dir.X);
+
+            // 任一方贴地则拉齐至地面，否则双方在空中拉齐至攻方高度
+            bool eitherGrounded = source.Height <= 0.05f || target.Height <= 0.05f;
+            float alignedHeight = eitherGrounded ? 0f : MechMath.Clamp(source.Height, 0f, _cfg.CeilingHeight);
+
+            // 仅当目标当前位于正常近战接触圈内时拉齐水平间距（避免帧间极高速穿越样本被强行瞬移拉回）
+            float maxSnapDist = row.HitboxReach + row.HitboxRadius + _cfg.HurtRadius;
+            Vec2 alignedTargetPos = (_cfg.MeleeAlignDistance > 0f && planarDist <= maxSnapDist)
+                ? source.Position + dir * _cfg.MeleeAlignDistance
+                : target.Position;
+
+            source.AlignMeleePose(source.Position, alignedHeight, attackerFacing);
+            target.AlignMeleePose(alignedTargetPos, alignedHeight, victimFacing);
+            return dir;
         }
 
         /// <summary>全状态哈希。同一逻辑帧序列必须给出同一个值（G2-1）。</summary>

@@ -206,14 +206,19 @@ namespace DSH.Tests.EditMode
             Assert.AreEqual(FighterState.Attack, fStep.State, "允许 Step 机动取消接主射");
             Assert.AreEqual(MainId, fStep.Move.Row.Id);
 
-            // 2. 输入侧：其他武装（如格斗 bs）进入取消窗口后，严禁取消进主射
-            FighterSim fMelee = NewHibiki(out _);
-            fMelee.Tick(TestMovesets.Frame(0, pressed: InputButtons.Melee));
-            Assert.AreEqual("bs", fMelee.Move.Row.Id);
-            StepIdle(fMelee, 14); // bs cancel_from = 14
-            Assert.IsTrue(fMelee.CancelWindowOpen);
-            fMelee.Tick(TestMovesets.Frame(fMelee.ElapsedFrames, pressed: InputButtons.Shoot));
-            Assert.AreEqual("bs", fMelee.Move.Row.Id, "严禁其他武装取消进主射");
+            // 2. 输入侧：其他武装（如格斗 hibiki_n1）命中后进入取消窗口，严禁取消进主射
+            var worldMelee = new SimWorld(TestMovesets.Config());
+            MoveSet hibikiMoves = HibikiMoves();
+            FighterSim fMelee = worldMelee.AddFighter(hibikiMoves, 2000, Vec2.Zero, 0f, 0);
+            worldMelee.AddFighter(hibikiMoves, 2000, new Vec2(2.0f, 0f), MechMath.Pi, 1);
+            worldMelee.EnableLockOn();
+            worldMelee.Step(new[] { TestMovesets.Frame(0, pressed: InputButtons.Melee), InputFrame.Empty(0) });
+            Assert.AreEqual("hibiki_n1", fMelee.Move.Row.Id);
+            for (int t = 1; t <= 35 && !fMelee.CancelWindowOpen; t++)
+                worldMelee.Step(new[] { InputFrame.Empty(t), InputFrame.Empty(t) });
+            Assert.IsTrue(fMelee.CancelWindowOpen, "前提：N1 命中后应开放取消窗口");
+            worldMelee.Step(new[] { TestMovesets.Frame(worldMelee.Tick, pressed: InputButtons.Shoot), InputFrame.Empty(worldMelee.Tick) });
+            Assert.AreEqual("hibiki_n1", fMelee.Move.Row.Id, "严禁其他武装取消进主射");
             Assert.AreEqual(3, fMelee.AmmoOf(MainId), "被拒的取消不得扣主射弹药");
 
             // 3. 输出侧：主射不能自己取消自己，但可被格斗武装、BD、Step 与特殊机动取消
@@ -231,7 +236,7 @@ namespace DSH.Tests.EditMode
             // 再按 Melee：立即取消进格斗武装
             fMainToMelee.Tick(TestMovesets.Frame(fMainToMelee.ElapsedFrames, pressed: InputButtons.Melee));
             Assert.AreEqual(FighterState.Attack, fMainToMelee.State);
-            Assert.AreEqual("bs", fMainToMelee.Move.Row.Id, "主射后可被格斗武装取消");
+            Assert.AreEqual("hibiki_n1", fMainToMelee.Move.Row.Id, "主射后可被格斗武装取消");
 
             // 4. 输出侧：验证对特殊机动（MoveType.Special）的取消门已打开
             Assert.IsTrue(HibikiMoves().TryGet(MainId, out MoveRow mainRow));

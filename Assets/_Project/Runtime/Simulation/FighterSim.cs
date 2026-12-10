@@ -90,9 +90,11 @@ namespace DSH.Simulation
         /// <summary>连续后向 BD 的次数（惩罚累进用，非后向 BD 或落地清零）。</summary>
         private int _backDashStreak;
 
-        /// <summary>锁定系统写进来的瞄准轴（`S7`）。本类**只读**它，不决定目标是谁（那是 TargetLock 的事）。</summary>
+        /// <summary>锁定系统写进来的瞄准轴与目标三维脚底坐标（`S7`）。本类**只读**它，不决定目标是谁。</summary>
         private bool _hasLockTarget;
         private float _lockFacing;
+        private bool _hasLockTargetPos;
+        private Vec3 _lockTargetFoot;
 
         /// <summary>本机体已推进的逻辑帧数（不含 hitstop 冻结的帧）。</summary>
         public int ElapsedFrames { get; private set; }
@@ -114,6 +116,9 @@ namespace DSH.Simulation
         public int HitstunFrames { get; private set; }
         public int DownFrames { get; private set; }
         public bool Invulnerable { get; private set; }
+
+        /// <summary>当前是否处于「格斗被对方 Guard 弹开」的特殊不可取消硬直中。</summary>
+        public bool InGuardRecoil { get; private set; }
         public BoostTank Boost { get; }
         public MoveRuntime Move { get; private set; }
         public MoveSet Moves => _moves;
@@ -688,6 +693,47 @@ namespace DSH.Simulation
                 return;
             }
 
+            // 格斗锁定高速突进子阶段：突进中允许主动 BD / Step 取消脱离；
+            // 一旦进入近身触发圈（rush_stop）或跑满最大突进距离（rush_range），立刻刹车切入 1 段出招第 0 帧。
+            if (Move.InRush)
+            {
+                if (intent.PressedAny(InputButtons.Boost) && TryBeginBoostDash(intent.Stick)) return;
+                if (_newDirection && intent.HasDirection && RegisterTapAndCheckDouble(intent.Stick))
+                {
+                    if (TryBeginStep(intent.Stick)) return;
+                }
+
+                bool reachedStop = !_hasLockTargetPos || Move.RushTraveled >= Move.Row.RushRange - SimConfig.Epsilon;
+                bool stoppedNearTarget = false;
+                if (!reachedStop)
+                {
+                    Vec3 toTarget = _lockTargetFoot - Vec3.FromPlanar(Position, Height);
+                    if (toTarget.Length <= Move.Row.RushStop)
+                    {
+                        reachedStop = true;
+                        stoppedNearTarget = true;
+                    }
+                }
+
+                if (reachedStop)
+                {
+                    SetVelocity(Vec2.Zero);
+                    VerticalSpeed = 0f;
+                    if (stoppedNearTarget && _hasLockTargetPos)
+                    {
+                        // 突进贴近目标、切入近战出招动画第 0 帧前先把自身高度向目标拉齐，避免悬在对方头顶出拳
+                        Height = MechMath.Clamp(_lockTargetFoot.Z, 0f, _cfg.CeilingHeight);
+                    }
+                    if (Move.Row.LockTurn && _hasLockTarget) Facing = _lockFacing;
+                    Move.EndRush();
+                    return;
+                }
+
+                UpdateMeleeRushVelocity(Move.Row);
+                Move.AdvanceRush(MechMath.PerFrame(Move.Row.RushSpeed));
+                return;
+            }
+
             // 取消路线（G2-3 要验的两条：BD 取消 / Step 取消；顺带 Jump 与 Guard）
             MoveRuntime attack = Move;
             if (attack.CancelWindowOpen && TryCancel(intent))
@@ -708,6 +754,22 @@ namespace DSH.Simulation
                 if (Grounded) SetVelocity(Vec2.Zero);
                 State = Grounded ? FighterState.Idle : FighterState.Fall;
             }
+        }
+
+        private void UpdateMeleeRushVelocity(MoveRow row)
+        {
+            if (row.LockTurn && _hasLockTarget) Facing = _lockFacing;
+            Vec3 delta = _lockTargetFoot - Vec3.FromPlanar(Position, Height);
+            float dist = delta.Length;
+            if (dist <= 1e-4f)
+            {
+                SetVelocity(Vec2.Zero);
+                VerticalSpeed = 0f;
+                return;
+            }
+            Vec3 dir = delta / dist;
+            SetVelocity(dir.Planar * row.RushSpeed);
+            VerticalSpeed = dir.Z * row.RushSpeed;
         }
 
         private bool TryCancel(Intent intent)
@@ -760,8 +822,14 @@ namespace DSH.Simulation
                     break;
 
                 case FighterState.Hitstun:
+                    if (InGuardRecoil) DampAirInertia();
                     HitstunFrames--;
-                    if (HitstunFrames <= 0) State = Grounded ? FighterState.Idle : FighterState.Fall;
+                    if (HitstunFrames <= 0)
+                    {
+                        InGuardRecoil = false;
+                        SetVelocity(Vec2.Zero);
+                        State = Grounded ? FighterState.Idle : FighterState.Fall;
+                    }
                     break;
 
                 case FighterState.Down:
@@ -816,26 +884,53 @@ namespace DSH.Simulation
 
         private bool TryBeginMove(MoveType type, MoveRuntime cancelSource)
         {
-            if (!_moves.TryGetFirst(type, out MoveRow row)) return false;
-            if (cancelSource != null && !cancelSource.CanCancelToMove(row)) return false;
+            MoveRow row = default;
+            bool found = false;
+            if (cancelSource != null)
+            {
+                // 招式取消/连段派生：按 CSV 顺序查找第一条符合类型且被当前招式 cancel_to 授权的目标招式
+                IReadOnlyList<MoveRow> rows = _moves.Rows;
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    if (rows[i].Type == type && cancelSource.CanCancelToMove(rows[i]))
+                    {
+                        row = rows[i];
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                found = _moves.TryGetFirst(type, out row);
+            }
+            if (!found) return false;
             if (!CanUse(row)) return false;
 
             ConsumeMove(row);
 
-            Move = new MoveRuntime(row);
+            bool startRush = row.HasMeleeRush && _hasLockTargetPos &&
+                (_lockTargetFoot - Vec3.FromPlanar(Position, Height)).Length > row.RushStop;
+
+            Move = new MoveRuntime(row, startInRush: startRush);
             State = FighterState.Attack;
             StateFrame = 0;
 
-            // 空中非足止远程（如标准 BR）：保留水平惯性并止住下坠初速，不再原地钉死直坠；
-            // 足止招式（air_stop = 1，如立花响主射）或近战/地面招式：起手瞬间刹停水平惯性，空中足止同步清零垂直速度进入短暂悬停。
-            if (!Grounded && type == MoveType.Ranged && !row.AirStop)
+            if (startRush)
             {
+                UpdateMeleeRushVelocity(row);
+                Move.AdvanceRush(MechMath.PerFrame(row.RushSpeed));
+            }
+            else if (!Grounded && type == MoveType.Ranged && !row.AirStop)
+            {
+                // 空中非足止远程（如标准 BR）：保留水平惯性并止住下坠初速，不再原地钉死直坠
                 if (VerticalSpeed < 0f) VerticalSpeed = 0f;
             }
             else
             {
+                // 足止招式（air_stop = 1）或近战/地面招式：起手瞬间刹停水平惯性，空中足止/空中格斗同步清零垂直速度
                 SetVelocity(Vec2.Zero);
-                if (!Grounded && row.AirStop) VerticalSpeed = 0f;
+                if (!Grounded && (row.AirStop || type == MoveType.Melee)) VerticalSpeed = 0f;
             }
 
             // `lock_turn = 1`：起手瞬间把机体对向锁定目标（本家的"起手追尾"）。
@@ -1083,8 +1178,31 @@ namespace DSH.Simulation
             if (row.Down > 0 || row.Stun > 0) SetVelocity(direction * row.Knockback);
         }
 
+        /// <summary>近战命中时由 SimWorld 调用：拉齐敌我位置、高度与正对朝向并清零垂直速度。</summary>
+        internal void AlignMeleePose(Vec2 position, float height, float facing)
+        {
+            Position = position;
+            Height = MechMath.Clamp(height, 0f, _cfg.CeilingHeight);
+            Facing = facing;
+            VerticalSpeed = 0f;
+        }
+
         /// <summary>命中停顿。双方各调用一次，帧数取招式的 hitstop。</summary>
         public void ApplyHitstop(int frames) => HitstopFrames = frames < 0 ? 0 : frames;
+
+        /// <summary>格斗撞盾（被 Guard 防御）：中断当前格斗、向后弹开并进入不可取消的特殊硬直。</summary>
+        internal void ApplyGuardRecoil(Vec2 recoilDirection)
+        {
+            HitstunFrames = _cfg.MeleeGuardRecoilFrames < 1 ? 1 : _cfg.MeleeGuardRecoilFrames;
+            State = FighterState.Hitstun;
+            StateFrame = 0;
+            Move = null;
+            Invulnerable = false;
+            InGuardRecoil = true;
+            Vec2 dir = recoilDirection.SqrLength > 1e-6f ? recoilDirection.Normalized : -Vec2.FromAngle(Facing);
+            SetVelocity(dir * _cfg.MeleeGuardRecoilSpeed);
+            VerticalSpeed = 0f;
+        }
 
         /// <summary>受击硬直。硬直期间输入进缓冲，结束后补发（G2-7）。</summary>
         public void ApplyHitstun(int frames)
@@ -1094,6 +1212,7 @@ namespace DSH.Simulation
             StateFrame = 0;
             Move = null;
             Invulnerable = false;
+            InGuardRecoil = false;
             SetVelocity(Vec2.Zero);
         }
 
@@ -1105,6 +1224,7 @@ namespace DSH.Simulation
             StateFrame = 0;
             Move = null;
             Invulnerable = true;
+            InGuardRecoil = false;
             SetVelocity(Vec2.Zero);
             VerticalSpeed = 0f;
             Height = 0f;
@@ -1151,11 +1271,21 @@ namespace DSH.Simulation
                 return;
             }
 
-            // 空中足止招式（air_stop = 1，对齐 EXVS 足止武装物理）：整个足止动作期间全程滞空不下落，
+            // 格斗锁定高速突进：按三维追尾垂直速度直接积分并钳制在合法高度范围（不吃重力、俯冲贴地不误触发着地硬直）
+            if (State == FighterState.Attack && Move != null && Move.InRush)
+            {
+                Height += VerticalSpeed * MechMath.SecondsPerFrame;
+                if (Height < 0f) Height = 0f;
+                if (Height > _cfg.CeilingHeight) Height = _cfg.CeilingHeight;
+                return;
+            }
+
+            // 空中格斗挥击（连段中）与空中足止招式（air_stop = 1）：全程滞空不下落，
             // 直到动作收招结束切入 Fall，或中途被 BD / Step / 格斗等取消打断；
             // 非足止空中远程（如标准 BR）：前摇+持续帧悬停，后摇 35% 轻重力滑翔下落。
             bool airRanged = State == FighterState.Attack && Move != null && Move.Row.Type == MoveType.Ranged && !Grounded;
-            bool airStop = State == FighterState.Attack && Move != null && Move.Row.AirStop && !Grounded;
+            bool airStop = State == FighterState.Attack && Move != null &&
+                (Move.Row.AirStop || Move.Row.Type == MoveType.Melee) && !Grounded;
             if (airStop || (airRanged && Move.Frame < Move.Row.Startup + Move.Row.Active))
             {
                 VerticalSpeed = 0f;
@@ -1311,10 +1441,12 @@ namespace DSH.Simulation
         /// 写入瞄准轴。每帧由 `TargetLock` 在机体 Tick **之前**调用一次。
         /// 刻意做成 internal：外部（表现层/测试）只能读，不能直接改朝向的"权威来源"。
         /// </summary>
-        internal void SetLockReference(bool hasTarget, float facing)
+        internal void SetLockReference(bool hasTarget, float facing, Vec3 targetFoot = default, bool hasTargetPos = false)
         {
             _hasLockTarget = hasTarget;
             if (hasTarget) _lockFacing = MechMath.NormalizeAngle(facing);
+            _hasLockTargetPos = hasTarget && hasTargetPos;
+            if (_hasLockTargetPos) _lockTargetFoot = targetFoot;
         }
 
         // =====================================================================
@@ -1335,11 +1467,13 @@ namespace DSH.Simulation
             HitstunFrames = 0;
             HitstopFrames = 0;
             Invulnerable = true;
+            InGuardRecoil = false;
             SetVelocity(Vec2.Zero);
             VerticalSpeed = 0f;
             Height = 0f;
             _buffer.Clear();
             _hasLockTarget = false;
+            _hasLockTargetPos = false;
         }
 
         /// <summary>复活（阶段 2 只用于测试与调试面板）。</summary>
@@ -1353,9 +1487,11 @@ namespace DSH.Simulation
             HitstunFrames = 0;
             DownFrames = 0;
             Invulnerable = false;
+            InGuardRecoil = false;
             Boost.Fill();
             _buffer.Clear();
             _hasLockTarget = false;
+            _hasLockTargetPos = false;
             _boostDashEndedAt = int.MinValue / 2;
             _landStartedAt = int.MinValue;
             _landStunFrames = 0;
@@ -1390,6 +1526,7 @@ namespace DSH.Simulation
             h = SimHash.Mix(h, HitstunFrames);
             h = SimHash.Mix(h, DownFrames);
             h = SimHash.Mix(h, Invulnerable ? 1 : 0);
+            h = SimHash.Mix(h, InGuardRecoil ? 1 : 0);
             h = SimHash.MixFloat(h, Position.X);
             h = SimHash.MixFloat(h, Position.Y);
             h = SimHash.MixFloat(h, Height);
@@ -1419,6 +1556,10 @@ namespace DSH.Simulation
             // 锁定参考也进哈希：否则"锁定改了朝向 → 位置变了"的双跑对拍会对不上（G2-1）
             h = SimHash.Mix(h, _hasLockTarget ? 1 : 0);
             h = SimHash.MixFloat(h, _lockFacing);
+            h = SimHash.Mix(h, _hasLockTargetPos ? 1 : 0);
+            h = SimHash.MixFloat(h, _lockTargetFoot.X);
+            h = SimHash.MixFloat(h, _lockTargetFoot.Y);
+            h = SimHash.MixFloat(h, _lockTargetFoot.Z);
             h = SimHash.Mix(h, Alive ? 1 : 0);
             h = SimHash.Mix(h, Team);
 

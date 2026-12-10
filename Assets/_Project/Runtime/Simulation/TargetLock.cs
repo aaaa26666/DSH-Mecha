@@ -158,7 +158,8 @@ namespace DSH.Simulation
             // ---- ③ 把瞄准轴写给机体 ----
             if (_targetIndex >= 0 && _targetIndex < fighters.Count)
             {
-                Vec2 delta = fighters[_targetIndex].Position - self.Position;
+                FighterSim target = fighters[_targetIndex];
+                Vec2 delta = target.Position - self.Position;
 
                 // 目标贴在自己身上时这个方向**没有意义**：`Atan2` 的输入只剩浮点残差，
                 // 结果每帧在 0 与 π 之间翻，机体会被 `FaceTowardsLock` 拖着一直转。
@@ -167,7 +168,7 @@ namespace DSH.Simulation
                 if (delta.SqrLength > _cfg.LockFacingMinDistance * _cfg.LockFacingMinDistance)
                     _lockFacing = MechMath.Atan2(delta.Y, delta.X);
 
-                self.SetLockReference(true, _lockFacing);
+                self.SetLockReference(true, _lockFacing, Vec3.FromPlanar(target.Position, target.Height), true);
             }
             else
             {

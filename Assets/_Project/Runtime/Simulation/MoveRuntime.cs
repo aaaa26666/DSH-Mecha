@@ -26,7 +26,23 @@ namespace DSH.Simulation
         internal int ThreatenedFighter = -1;
         internal bool SawEvasion;
         internal bool LandedHit;
+        internal bool LandedBlock;
         internal bool SpawnedProjectile;
+
+        /// <summary>本招式是否已命中对手（只读，供表现层招式运镜判定“命中才切镜头”）。</summary>
+        public bool HasLandedHit => LandedHit;
+
+        /// <summary>本招式是否已被对手防御（只读，被防弹开时禁止切入运镜）。</summary>
+        public bool HasLandedBlock => LandedBlock;
+
+        /// <summary>本招式是否已发射飞行弹丸（只读，供表现层触发开火 FOV 脉冲与轻后坐力震屏）。</summary>
+        public bool HasSpawnedProjectile => SpawnedProjectile;
+
+        /// <summary>是否处于格斗起手锁定突进子阶段（突进中不出 Hitbox，贴近或跑满距离后才切入出招第 0 帧）。</summary>
+        public bool InRush { get; private set; }
+
+        /// <summary>格斗突进已累计飞行距离（米）。</summary>
+        public float RushTraveled { get; private set; }
 
         private readonly List<int> _contacts = new List<int>();
         internal bool AlreadyTouched(int index) => _contacts.Contains(index);
@@ -37,7 +53,10 @@ namespace DSH.Simulation
             hash = SimHash.Mix(hash, ThreatenedFighter);
             hash = SimHash.Mix(hash, SawEvasion ? 1 : 0);
             hash = SimHash.Mix(hash, LandedHit ? 1 : 0);
+            hash = SimHash.Mix(hash, LandedBlock ? 1 : 0);
             hash = SimHash.Mix(hash, SpawnedProjectile ? 1 : 0);
+            hash = SimHash.Mix(hash, InRush ? 1 : 0);
+            hash = SimHash.MixFloat(hash, RushTraveled);
             hash = SimHash.Mix(hash, _contacts.Count);
             foreach (int index in _contacts) hash = SimHash.Mix(hash, index);
             return hash;
@@ -48,22 +67,36 @@ namespace DSH.Simulation
         /// <summary>招式内帧号，0 起：0..startup-1 発生 / startup..startup+active-1 持続 / 之后 後摇。</summary>
         public int Frame { get; private set; }
 
-        public MoveRuntime(MoveRow row)
+        public MoveRuntime(MoveRow row, bool startInRush = false)
         {
             Row = row;
             Frame = 0;
+            InRush = startInRush;
+            RushTraveled = 0f;
             _cancelTargets = ParseCancelTargets(row.CancelTo);
         }
 
-        public MovePhase Phase => Row.PhaseAt(Frame);
+        public MovePhase Phase => InRush ? MovePhase.Startup : Row.PhaseAt(Frame);
 
-        public bool IsFinished => Frame >= Row.TotalFrames;
+        public bool IsFinished => !InRush && Frame >= Row.TotalFrames;
 
-        /// <summary>本帧是否有判定（只在持続帧内，且 CSV 的 hitbox 窗口覆盖本帧）。</summary>
-        public bool HasHitbox => Row.HasHitboxAt(Frame);
+        /// <summary>本帧是否有判定（突进期无判定；只在持続帧内，且 CSV 的 hitbox 窗口覆盖本帧）。</summary>
+        public bool HasHitbox => !InRush && Row.HasHitboxAt(Frame);
 
-        /// <summary>本帧是否已进入取消窗口（cancel_from = -1 表示整招不可取消）。</summary>
-        public bool CancelWindowOpen => Row.CancelFrom >= 0 && Frame >= Row.CancelFrom;
+        /// <summary>
+        /// 本帧是否已进入取消窗口（cancel_from = -1 表示整招不可取消；
+        /// 若 whiff_lock = 1，则空挥未命中时整段收招完全锁死不可取消）。
+        /// </summary>
+        public bool CancelWindowOpen =>
+            !InRush && Row.CancelFrom >= 0 && Frame >= Row.CancelFrom && (!Row.WhiffLock || LandedHit);
+
+        internal void AdvanceRush(float meters) => RushTraveled += meters;
+
+        internal void EndRush()
+        {
+            InRush = false;
+            Frame = 0;
+        }
 
         /// <summary>取消窗口是否允许取消到某一类动作。</summary>
         public bool CanCancelTo(CancelKind kind)

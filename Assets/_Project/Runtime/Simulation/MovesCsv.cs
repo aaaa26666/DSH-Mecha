@@ -44,13 +44,18 @@ namespace DSH.Simulation
         public bool AirStop;
         public float ProjSpeed;
         public float ProjHoming;
+        public float RushSpeed;
+        public float RushRange;
+        public float RushStop;
+        public bool WhiffLock;
 
         public MoveRow(string id, string nameZh, MoveType type, int startup, int active, int recovery,
                        int cancelFrom, string cancelTo, int hitboxFrom, int hitboxTo,
                        float hitboxReach, float hitboxRadius, float hitboxHeight,
                        int damage, int hitstop, int stun, int down, float knockback,
                        int ammo, int cooldown, float boostCost, float boostBurst, bool lockTurn,
-                       int reload = 0, bool airStop = false, float projSpeed = 0f, float projHoming = 0f)
+                       int reload = 0, bool airStop = false, float projSpeed = 0f, float projHoming = 0f,
+                       float rushSpeed = 0f, float rushRange = 0f, float rushStop = 0f, bool whiffLock = false)
         {
             Id = id; NameZh = nameZh; Type = type;
             Startup = startup; Active = active; Recovery = recovery;
@@ -62,10 +67,14 @@ namespace DSH.Simulation
             BoostCost = boostCost; BoostBurst = boostBurst; LockTurn = lockTurn;
             Reload = reload; AirStop = airStop;
             ProjSpeed = projSpeed; ProjHoming = projHoming;
+            RushSpeed = rushSpeed; RushRange = rushRange; RushStop = rushStop; WhiffLock = whiffLock;
         }
 
         /// <summary>是否为独立飞行弹丸（proj_speed &gt; 0）；否则沿用身前即时扫掠判定。</summary>
         public bool IsProjectile => ProjSpeed > SimConfig.Epsilon;
+
+        /// <summary>是否配置了格斗起手锁定高速突进。</summary>
+        public bool HasMeleeRush => RushSpeed > SimConfig.Epsilon && RushRange > SimConfig.Epsilon;
 
         /// <summary>三段总长（发生+持续+收招）。</summary>
         public int TotalFrames => Startup + Active + Recovery;
@@ -286,6 +295,18 @@ namespace DSH.Simulation
                 if (projHoming < 0f)
                     result.Errors.Add(new CsvError(lineNo, "proj_homing", "不能为负"));
 
+                float rushSpeed = Float("rush_speed", 0f);
+                if (rushSpeed < 0f)
+                    result.Errors.Add(new CsvError(lineNo, "rush_speed", "不能为负"));
+
+                float rushRange = Float("rush_range", 0f);
+                if (rushRange < 0f)
+                    result.Errors.Add(new CsvError(lineNo, "rush_range", "不能为负"));
+
+                float rushStop = Float("rush_stop", 0f);
+                if (rushStop < 0f)
+                    result.Errors.Add(new CsvError(lineNo, "rush_stop", "不能为负"));
+
                 if (result.Errors.Count > 0 && result.Errors[result.Errors.Count - 1].Line == lineNo)
                     continue; // 本行已有硬错误，不再构造行数据
 
@@ -304,7 +325,11 @@ namespace DSH.Simulation
                     reload,
                     ParseBool(Get("air_stop")),
                     projSpeed,
-                    projHoming));
+                    projHoming,
+                    rushSpeed,
+                    rushRange,
+                    rushStop,
+                    ParseBool(Get("whiff_lock"))));
             }
 
             return result;
