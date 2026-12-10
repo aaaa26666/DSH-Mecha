@@ -295,8 +295,32 @@ namespace DSH.Simulation
         /// </summary>
         public bool LockHoldsFacing = true;
 
-        /// <summary>灰盒胸口受击球半径（米）。</summary>
+        /// <summary>机体全身受击胶囊（Hurtbox）半径（米，覆盖 2.00m 机娘/Probe/灰盒躯干宽度）。</summary>
         public float HurtRadius = 0.5f;
+
+        /// <summary>常规站立/空中受击胶囊底球心高度（米；0.48 - 0.50 ≈ 脚底贴地，覆盖双腿）。</summary>
+        public float HurtboxBottomHeight = 0.48f;
+
+        /// <summary>常规站立/空中受击胶囊顶球心高度（米；1.52 + 0.50 = 2.02m，覆盖至头顶）。</summary>
+        public float HurtboxTopHeight = 1.52f;
+
+        /// <summary>倒地（Down）状态受击胶囊底球心高度（米）。</summary>
+        public float DownHurtboxBottomHeight = 0.30f;
+
+        /// <summary>倒地（Down）状态受击胶囊顶球心高度（米）。</summary>
+        public float DownHurtboxTopHeight = 0.42f;
+
+        /// <summary>倒地（Down）状态受击胶囊半径（米）。</summary>
+        public float DownHurtboxRadius = 0.40f;
+
+        /// <summary>格斗撞盾（被 Guard 防御）后攻方进入的不可取消特殊硬直帧数（60Hz）。</summary>
+        public int MeleeGuardRecoilFrames = 24;
+
+        /// <summary>近战命中时敌我水平拉齐基准距离（米，> 0 生效，贴合拳脚接触距离避免穿模或悬空挥空）。</summary>
+        public float MeleeAlignDistance = 1.45f;
+
+        /// <summary>格斗撞盾（被 Guard 防御）后攻方被向后弹开的初速（m/s）。</summary>
+        public float MeleeGuardRecoilSpeed = 6.0f;
 
         /// <summary>
         /// 两台机体水平方向的最小间距（米）。小于它就互相推开（`SimWorld.SeparateOverlaps`）。

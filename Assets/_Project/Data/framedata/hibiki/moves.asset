@@ -40,24 +40,28 @@ MonoBehaviour:
     AirStop: 1
     ProjSpeed: 36
     ProjHoming: 60
-  - Id: bs
-    NameZh: "\u683C\u6597\u8D77\u624B\u5360\u4F4D"
+    RushSpeed: 0
+    RushRange: 0
+    RushStop: 0
+    WhiffLock: 0
+  - Id: hibiki_n1
+    NameZh: "\u97F3\u51FB\u76F4\u62F3"
     Type: 1
-    Startup: 10
+    Startup: 12
     Active: 4
-    Recovery: 18
-    CancelFrom: 14
-    CancelTo: bd;step;jump
-    HitboxFrom: 10
-    HitboxTo: 13
-    HitboxReach: 2.5
-    HitboxRadius: 0.8
+    Recovery: 28
+    CancelFrom: 18
+    CancelTo: bd;step;hibiki_n2
+    HitboxFrom: 12
+    HitboxTo: 15
+    HitboxReach: 2.8
+    HitboxRadius: 0.85
     HitboxHeight: 1.2
-    Damage: 90
+    Damage: 55
     Hitstop: 6
-    Stun: 20
+    Stun: 34
     Down: 0
-    Knockback: 9
+    Knockback: 1.5
     Ammo: -1
     Cooldown: 0
     BoostCost: 0
@@ -67,3 +71,69 @@ MonoBehaviour:
     AirStop: 0
     ProjSpeed: 0
     ProjHoming: 0
+    RushSpeed: 27
+    RushRange: 9
+    RushStop: 2.6
+    WhiffLock: 1
+  - Id: hibiki_n2
+    NameZh: "\u56DE\u65CB\u8E22"
+    Type: 1
+    Startup: 14
+    Active: 5
+    Recovery: 31
+    CancelFrom: 23
+    CancelTo: bd;step;hibiki_n3
+    HitboxFrom: 14
+    HitboxTo: 18
+    HitboxReach: 2.9
+    HitboxRadius: 0.9
+    HitboxHeight: 1.2
+    Damage: 65
+    Hitstop: 7
+    Stun: 38
+    Down: 0
+    Knockback: 1.8
+    Ammo: -1
+    Cooldown: 0
+    BoostCost: 0
+    BoostBurst: 0
+    LockTurn: 1
+    Reload: 0
+    AirStop: 0
+    ProjSpeed: 0
+    ProjHoming: 0
+    RushSpeed: 0
+    RushRange: 0
+    RushStop: 0
+    WhiffLock: 1
+  - Id: hibiki_n3
+    NameZh: "\u5188\u683C\u5C3C\u5C14\u91CD\u62F3"
+    Type: 1
+    Startup: 18
+    Active: 5
+    Recovery: 35
+    CancelFrom: 27
+    CancelTo: bd;step
+    HitboxFrom: 18
+    HitboxTo: 22
+    HitboxReach: 3.2
+    HitboxRadius: 1
+    HitboxHeight: 1.2
+    Damage: 90
+    Hitstop: 10
+    Stun: 0
+    Down: 45
+    Knockback: 12
+    Ammo: -1
+    Cooldown: 0
+    BoostCost: 0
+    BoostBurst: 0
+    LockTurn: 1
+    Reload: 0
+    AirStop: 0
+    ProjSpeed: 0
+    ProjHoming: 0
+    RushSpeed: 0
+    RushRange: 0
+    RushStop: 0
+    WhiffLock: 1

@@ -1,3 +1,5 @@
-id,name_zh,type,startup,active,recovery,cancel_from,cancel_to,hitbox_from,hitbox_to,hitbox_reach,hitbox_radius,hitbox_height,damage,hitstop,stun,down,knockback,ammo,cooldown,reload,boost_cost,boost_burst,lock_turn,air_stop,proj_speed,proj_homing,notes
-hibiki_main,音击波,ranged,11,4,27,16,bd;step;melee;special,11,14,12.0,0.9,1.4,60,4,26,0,2.0,3,0,90,0,0,1,1,36.0,60.0,"单手正拳音击波（足止主射42F全程滞空，3发常时回弹，36m/s飞行弹丸+60°/s诱导，大硬直低击退）"
-bs,格斗起手占位,melee,10,4,18,14,bd;step;jump,10,13,2.5,0.8,1.2,90,6,20,0,9.0,-1,0,0,0,0,1,0,0,0,"通用格斗占位（禁止取消进主射）"
+id,name_zh,type,startup,active,recovery,cancel_from,cancel_to,hitbox_from,hitbox_to,hitbox_reach,hitbox_radius,hitbox_height,damage,hitstop,stun,down,knockback,ammo,cooldown,reload,boost_cost,boost_burst,lock_turn,air_stop,proj_speed,proj_homing,rush_speed,rush_range,rush_stop,whiff_lock,notes
+hibiki_main,音击波,ranged,11,4,27,16,bd;step;melee;special,11,14,12.0,0.9,1.4,60,4,26,0,2.0,3,0,90,0,0,1,1,36.0,60.0,0,0,0,0,"单手正拳音击波（足止主射42F全程滞空，3发常时回弹，36m/s飞行弹丸+60°/s诱导，大硬直低击退）"
+hibiki_n1,音击直拳,melee,12,4,28,18,bd;step;hibiki_n2,12,15,2.8,0.85,1.2,55,6,34,0,1.5,-1,0,0,0,0,1,0,0,0,27.0,9.0,2.6,1,"N格1段：锁定高速突进后左直拳起手（EXVS格斗机12F发生，空挥不可取消）"
+hibiki_n2,回旋踢,melee,14,5,31,23,bd;step;hibiki_n3,14,18,2.9,0.90,1.2,65,7,38,0,1.8,-1,0,0,0,0,1,0,0,0,0,0,0,1,"N格2段：转身一周360°中段回旋踢（50F完整展开，空挥不可取消）"
+hibiki_n3,冈格尼尔重拳,melee,18,5,35,27,bd;step,18,22,3.2,1.00,1.2,90,10,0,45,12.0,-1,0,0,0,0,1,0,0,0,0,0,0,1,"N格3段：喷射蓄力全力正拳轰飞（18F蓄力+10F强顿帧+强制倒地，空挥不可取消）"
