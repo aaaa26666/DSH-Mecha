@@ -160,11 +160,64 @@ namespace DSH.Tests.EditMode
                 FighterAnimatorBridge.ClipHitstun, FighterAnimatorBridge.ClipDown, FighterAnimatorBridge.ClipGetUp,
                 FighterAnimatorBridge.ClipGuard, FighterAnimatorBridge.ClipAwaken, FighterAnimatorBridge.ClipShoot,
                 FighterAnimatorBridge.ClipSlash, FighterAnimatorBridge.ClipHibikiIdle, FighterAnimatorBridge.ClipHibikiMainGround, FighterAnimatorBridge.ClipHibikiMainAir,
+                FighterAnimatorBridge.ClipHibikiMeleeRush, FighterAnimatorBridge.ClipHibikiN1,
+                FighterAnimatorBridge.ClipHibikiN2, FighterAnimatorBridge.ClipHibikiN3,
             };
 
             foreach (string name in required)
                 Assert.IsTrue(stateNames.Contains(name),
                     "FighterAnimatorBridge 会请求状态 " + name + "，但控制器内无此槽位（运行时会静默失败）");
+        }
+
+        [Test]
+        public void CommonFallClipUsesSelfAuthoredFbxAndLoopsCleanly()
+        {
+            const string expectedPath = CommonDir + "/anim_common_fall.fbx";
+            AnimatorController controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(ControllerPath);
+            Assert.IsNotNull(controller);
+
+            AnimationClip fallClip = null;
+            foreach (ChildAnimatorState child in controller.layers[0].stateMachine.states)
+            {
+                if (child.state.name == FighterAnimatorBridge.ClipFall)
+                {
+                    fallClip = child.state.motion as AnimationClip;
+                    break;
+                }
+            }
+
+            Assert.IsNotNull(fallClip, "控制器缺少 act_common_fall 剪辑");
+            Assert.AreEqual(
+                expectedPath,
+                AssetDatabase.GetAssetPath(fallClip),
+                "act_common_fall 应指向自制同骨架 anim_common_fall.fbx（请在 Unity 执行菜单 DSH/美术/9. 导入并接入通用自由下落动画）");
+            Assert.IsTrue(fallClip.isLooping, "act_common_fall 必须为循环剪辑");
+            Assert.That(fallClip.length, Is.InRange(0.95f, 1.05f), "act_common_fall 循环周期应约 1.0s");
+
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(
+                "Assets/_Project/Art/Characters/Hibiki/chr_hibiki.prefab");
+            GameObject fighter = Object.Instantiate(prefab);
+            try
+            {
+                fighter.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+                fighter.transform.localScale = Vector3.one;
+                Animator animator = fighter.GetComponentInChildren<Animator>();
+                animator.Rebind();
+                int state = Animator.StringToHash("Base Layer." + FighterAnimatorBridge.ClipFall);
+                Assert.IsTrue(animator.HasState(0, state));
+                animator.Play(state, 0, 0.25f);
+                animator.Update(0f);
+
+                Transform hips = animator.GetBoneTransform(HumanBodyBones.Hips);
+                Assert.IsNotNull(hips);
+                float hipsY = hips.position.y - animator.transform.position.y;
+                Assert.That(hipsY, Is.InRange(0.65f, 1.25f),
+                    "act_common_fall 髋高不得悬浮错位（缺少蒙皮 _anim_carrier 时曾飘到 2.29m）");
+            }
+            finally
+            {
+                Object.DestroyImmediate(fighter);
+            }
         }
     }
 }

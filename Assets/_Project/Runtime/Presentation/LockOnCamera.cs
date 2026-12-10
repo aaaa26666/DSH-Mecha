@@ -1,4 +1,6 @@
+using System;
 using UnityEngine;
+using UnityEngine.InputSystem;
 using DSH.Simulation;
 
 namespace DSH.Presentation
@@ -59,6 +61,10 @@ namespace DSH.Presentation
         [SerializeField, Tooltip("无目标时的注视点抬高量")]
         private float lookAtHeight = 1.2f;
 
+        [Header("招式运镜（EXVS 实战克制风，F5 开关）")]
+        [SerializeField, Tooltip("是否启用格斗/终结技招式运镜（对标 EXVS 格闘視点変更 ON/OFF，运行期按 F5 切换）")]
+        private bool enableMoveCamera = true;
+
         private Vector3 _velocity;          // 无锁定跟随用（SmoothDamp）
         private float _lookReachVelocity;
         private float _lookReach;
@@ -85,6 +91,20 @@ namespace DSH.Presentation
         private float _lateralLag;      // 横向 BD/Step 的弹性侧向滞后（米，相机右向为正）
         private Vector3 _appliedLateralLag; // 上一帧实际叠加的侧向平移量（下帧开头扣除，避免回灌进 OrbitTowards）
 
+        // 招式运镜运行态（纯表现层，下帧开头扣除 _appliedMoveOffset 以免污染正常锁定轨）
+        private MoveRuntime _trackedMove;
+        private bool _trackedMoveLandedHit;
+        private bool _trackedMoveSpawnedProjectile;
+        private bool _chainedFromHit;
+        private MoveCameraPlan _lastMovePlan;
+        private float _moveCamWeight;
+        private float _moveCamFovOffset;
+        private float _lastMoveBlendOutSeconds = 0.14f;
+        private Vector3 _moveCamPos;
+        private Vector3 _moveCamLookAt;
+        private bool _moveCamPosInitialized;
+        private Vector3 _appliedMoveOffset;
+
         // G2-6 打击/防御/受击震屏联动（只读模拟层计数，不回写 C1）
         private int _prevPlayerHits;
         private int _prevPlayerBlocks;
@@ -108,6 +128,19 @@ namespace DSH.Presentation
 
         /// <summary>当前 Near ↔ Far 构型混合比（0 = 近身构型，1 = 远距构型；HUD 用）。</summary>
         public float CurrentRigBlend { get; private set; }
+
+        /// <summary>是否开启招式运镜（F5 切换，HUD/调试用）。</summary>
+        public bool EnableMoveCamera
+        {
+            get => enableMoveCamera;
+            set => enableMoveCamera = value;
+        }
+
+        /// <summary>当前招式运镜混合权重（0..1，HUD 用）。</summary>
+        public float MoveCameraWeight => _moveCamWeight;
+
+        /// <summary>当前招式运镜所处阶段（HUD/调试用）。</summary>
+        public MoveCameraStage CurrentMoveCameraStage => _lastMovePlan.Stage;
 
         /// <summary>基础垂直视野（度），供游戏内镜头调试器实时微调。</summary>
         public float BaseFov
@@ -142,22 +175,61 @@ namespace DSH.Presentation
 
         private void LateUpdate()
         {
+            Keyboard kb = Keyboard.current;
+            if (kb != null && kb.f5Key.wasPressedThisFrame)
+            {
+                enableMoveCamera = !enableMoveCamera;
+                Debug.Log("[DSH] 招式运镜 (F5): " + (enableMoveCamera ? "ON" : "OFF"));
+            }
+
             float dt = Time.deltaTime;
-            transform.position -= _appliedShake + _appliedLateralLag;
+            transform.position -= _appliedShake + _appliedLateralLag + _appliedMoveOffset;
             _appliedShake = Vector3.zero;
             _appliedLateralLag = Vector3.zero;
+            _appliedMoveOffset = Vector3.zero;
 
             // 先衰减震动，再摆相机 —— 顺序固定，不受脚本执行顺序影响
             if (shake != null) shake.Advance(dt);
 
             if (driver != null && driver.Ready)
             {
+                UpdateMoveChainTracker(driver.Player);
                 PollCombatShake(driver.Player);
-                // FOV 冲击与是否锁着目标无关：只要是 BD / Step 就该有加速感
-                UpdateFov(dt, driver.World.Config, driver.Player);
                 LateUpdateLocked(dt);
+                // FOV 冲击与招式 FOV 叠加（在 LateUpdateLocked 解算完 _lastMovePlan 后执行）
+                UpdateFov(dt, driver.World.Config, driver.Player);
             }
-            else FollowFallback(dt);
+            else
+            {
+                _lastMovePlan = MoveCameraPlan.Inactive;
+                _moveCamWeight = 0f;
+                _moveCamPosInitialized = false;
+                FollowFallback(dt);
+            }
+        }
+
+        private void UpdateMoveChainTracker(FighterSim player)
+        {
+            if (player == null || player.State != FighterState.Attack || player.Move == null)
+            {
+                _trackedMove = null;
+                _trackedMoveLandedHit = false;
+                _trackedMoveSpawnedProjectile = false;
+                _chainedFromHit = false;
+                return;
+            }
+
+            if (!ReferenceEquals(player.Move, _trackedMove))
+            {
+                _chainedFromHit = _trackedMove != null && (_trackedMoveLandedHit || _trackedMove.HasLandedHit);
+                _trackedMove = player.Move;
+                _trackedMoveLandedHit = player.Move.HasLandedHit;
+                _trackedMoveSpawnedProjectile = false;
+            }
+            else if (player.Move.HasLandedHit)
+            {
+                _trackedMoveLandedHit = true;
+            }
         }
 
         private void PollCombatShake(FighterSim player)
@@ -177,7 +249,9 @@ namespace DSH.Presentation
                 if (player.HitsLanded > _prevPlayerHits)
                 {
                     bool melee = player.Move != null && player.Move.Row.Type == MoveType.Melee;
-                    shake.Play(melee ? 3 : 1);
+                    bool isFinisher = player.Move != null
+                        && string.Equals(player.Move.Row.Id, "hibiki_n3", StringComparison.OrdinalIgnoreCase);
+                    shake.Play(isFinisher ? 4 : (melee ? 3 : 1));
                 }
                 else if (player.Blocks > _prevPlayerBlocks)
                 {
@@ -188,7 +262,15 @@ namespace DSH.Presentation
                 {
                     shake.Play(2);
                 }
+                else if (player.Move != null && player.Move.HasSpawnedProjectile && !_trackedMoveSpawnedProjectile)
+                {
+                    // 主射出弹瞬间的轻微后坐力震动
+                    shake.Play(1);
+                }
             }
+
+            if (player.Move != null && player.Move.HasSpawnedProjectile)
+                _trackedMoveSpawnedProjectile = true;
 
             _prevPlayerHits = player.HitsLanded;
             _prevPlayerBlocks = player.Blocks;
@@ -227,7 +309,16 @@ namespace DSH.Presentation
             _fovKick += (target - _fovKick) * k;
             if (_fovKick < 0.001f && target <= 0f) _fovKick = 0f;
 
-            _camera.fieldOfView = _baseFov + _fovKick;
+            float moveFovTarget = _lastMovePlan.Active ? _lastMovePlan.FovDeltaDeg : 0f;
+            float moveFovTau = _lastMovePlan.Active
+                ? Mathf.Max(0.025f, _lastMovePlan.BlendInSeconds)
+                : Mathf.Max(0.06f, _lastMoveBlendOutSeconds);
+            float km = 1f - Mathf.Exp(-Mathf.Max(0f, dt) / moveFovTau);
+            _moveCamFovOffset += (moveFovTarget - _moveCamFovOffset) * km;
+            if (Mathf.Abs(_moveCamFovOffset) < 0.001f && Mathf.Approximately(moveFovTarget, 0f))
+                _moveCamFovOffset = 0f;
+
+            _camera.fieldOfView = Mathf.Clamp(_baseFov + _fovKick + _moveCamFovOffset, 25f, 95f);
         }
 
         private void LateUpdateLocked(float dt)
@@ -249,6 +340,9 @@ namespace DSH.Presentation
             if (target == null)
             {
                 _focusInitialized = false; // 切回锁定分支时重新取基准，避免累积一个巨大的 travel
+                _lastMovePlan = MoveCameraPlan.Inactive;
+                _moveCamWeight = 0f;
+                _moveCamPosInitialized = false;
                 FollowFallback(dt);
                 return;
             }
@@ -334,8 +428,65 @@ namespace DSH.Presentation
                 _appliedLateralLag = planarRight * _lateralLag;
             }
 
-            Vector3 finalPosition = position + _appliedLateralLag;
-            Vector3 lookDirection = lookAt - finalPosition;
+            // ⑦ 招式运镜叠加（纯表现层，走完与主镜头一致的碰撞回退 + 2.5m 硬底 + 防穿地）
+            MoveCameraPlan movePlan = MoveCameraSolver.Evaluate(
+                enableMoveCamera, player, playerFoot, playerFacing, targetFoot, _chainedFromHit, cfg);
+            _lastMovePlan = movePlan;
+            if (movePlan.Active && movePlan.HasPoseOverride)
+            {
+                _lastMoveBlendOutSeconds = Mathf.Max(0.05f, movePlan.BlendOutSeconds);
+                Vector3 rawMovePos = SimulationDriver.ToUnity(movePlan.Position);
+                Vector3 movePos = ResolveCollision(anchor, rawMovePos);
+                Vector3 moveOff = movePos - playerChest;
+                if (moveOff.magnitude < minDistance)
+                    movePos = moveOff.sqrMagnitude > 1e-6f
+                        ? playerChest + moveOff.normalized * minDistance
+                        : playerChest - Vector3.forward * minDistance;
+                if (movePos.y < MoveCameraSolver.MinFloorClearance)
+                    movePos.y = MoveCameraSolver.MinFloorClearance;
+
+                Vector3 moveLook = SimulationDriver.ToUnity(movePlan.LookAt);
+                if (!_moveCamPosInitialized || _moveCamWeight < 0.01f)
+                {
+                    _moveCamPos = movePos;
+                    _moveCamLookAt = moveLook;
+                    _moveCamPosInitialized = true;
+                }
+                else
+                {
+                    float followK = 1f - Mathf.Exp(-Mathf.Max(0f, dt) / 0.045f);
+                    _moveCamPos = Vector3.Lerp(_moveCamPos, movePos, followK);
+                    _moveCamLookAt = Vector3.Lerp(_moveCamLookAt, moveLook, followK);
+                }
+
+                float inK = 1f - Mathf.Exp(-Mathf.Max(0f, dt) / Mathf.Max(0.02f, movePlan.BlendInSeconds));
+                _moveCamWeight = Mathf.Lerp(_moveCamWeight, 1f, inK);
+            }
+            else if (_moveCamWeight > 0f)
+            {
+                float outK = 1f - Mathf.Exp(-Mathf.Max(0f, dt) / Mathf.Max(0.05f, _lastMoveBlendOutSeconds));
+                _moveCamWeight = Mathf.Lerp(_moveCamWeight, 0f, outK);
+                if (_moveCamWeight < 0.005f)
+                {
+                    _moveCamWeight = 0f;
+                    _moveCamPosInitialized = false;
+                }
+            }
+
+            if (_moveCamWeight > 0.001f)
+                _appliedLateralLag *= (1f - _moveCamWeight);
+
+            Vector3 baseFinalPosition = position + _appliedLateralLag;
+            Vector3 finalPosition = _moveCamWeight > 0.001f && _moveCamPosInitialized
+                ? Vector3.Lerp(baseFinalPosition, _moveCamPos, _moveCamWeight)
+                : baseFinalPosition;
+            _appliedMoveOffset = finalPosition - baseFinalPosition;
+
+            Vector3 finalLookAt = _moveCamWeight > 0.001f && _moveCamPosInitialized
+                ? Vector3.Lerp(lookAt, _moveCamLookAt, _moveCamWeight)
+                : lookAt;
+
+            Vector3 lookDirection = finalLookAt - finalPosition;
             if (lookDirection.sqrMagnitude < 1e-8f) lookDirection = transform.forward; // 重合时别让 LookRotation 报零向量
             Quaternion rotation = Quaternion.LookRotation(lookDirection, Vector3.up);
 

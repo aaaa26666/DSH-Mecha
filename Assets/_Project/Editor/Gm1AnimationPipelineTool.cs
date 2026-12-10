@@ -28,10 +28,13 @@ namespace DSH.Editor
 
         public const string AnimDir = "Assets/_Project/Art/Animations/Common";
         public const string AnimFbxPath = AnimDir + "/anim_common_locomotion.fbx";
+        public const string CommonFallAnimFbxPath = AnimDir + "/anim_common_fall.fbx";
         public const string UniMateDir = AnimDir + "/UniMate";
         public const string HibikiAnimDir = "Assets/_Project/Art/Animations/Hibiki";
         public const string HibikiMainAnimFbxPath = HibikiAnimDir + "/anim_hibiki_main.fbx";
         public const string HibikiIdleAnimFbxPath = HibikiAnimDir + "/anim_hibiki_idle.fbx";
+        public const string HibikiMeleeAnimFbxPath = HibikiAnimDir + "/anim_hibiki_melee.fbx";
+        public const string HibikiJumpAnimFbxPath = HibikiAnimDir + "/anim_hibiki_jump.fbx";
         public const string HibikiMovesCsvPath = "Assets/_Project/Data/framedata/hibiki/moves.csv";
         public const string ControllerPath = AnimDir + "/ac_common_fighter.controller";
 
@@ -67,15 +70,18 @@ namespace DSH.Editor
         {
             FighterAnimatorBridge.ClipIdle,
             FighterAnimatorBridge.ClipHibikiIdle,
+            FighterAnimatorBridge.ClipHibikiJumpLoop,
             FighterAnimatorBridge.ClipWalk,
             FighterAnimatorBridge.ClipRun,
             FighterAnimatorBridge.ClipBoost,
             FighterAnimatorBridge.ClipFall,
             FighterAnimatorBridge.ClipGuard,
+            FighterAnimatorBridge.ClipHibikiMeleeRush,
         };
 
         // UniMate 逐个动作输出独立 FBX（与 chr_hibiki 同骨架），文件名即状态槽名。
         // 尚未接入动作的槽位继续使用 anim_common_locomotion.fbx 中 Hibiki 原生剪辑，不做任何动捕混入。
+        // 注：act_common_fall 已升级为同骨架自制动画 anim_common_fall.fbx（Tools/blender/generate_common_fall.py），不再走 UniMate 覆盖。
         private static readonly (string stateName, string fbxFile)[] UniMateSlotFiles =
         {
             (FighterAnimatorBridge.ClipIdle,  "act_common_idle.fbx"),
@@ -83,7 +89,6 @@ namespace DSH.Editor
             (FighterAnimatorBridge.ClipRun,   "act_common_run.fbx"),
             (FighterAnimatorBridge.ClipBoost, "act_common_boost.fbx"),
             (FighterAnimatorBridge.ClipJump,  "act_common_jump.fbx"),
-            (FighterAnimatorBridge.ClipFall,  "act_common_fall.fbx"),
         };
 
         [MenuItem("DSH/美术/3. 配置 GM-1 共享动画与第二骨架重定向", priority = 32)]
@@ -342,6 +347,28 @@ namespace DSH.Editor
                 }
             }
 
+            if (File.Exists(HibikiMeleeAnimFbxPath))
+            {
+                foreach (Object obj in AssetDatabase.LoadAllAssetsAtPath(HibikiMeleeAnimFbxPath))
+                {
+                    if (obj is AnimationClip mClip && !mClip.name.StartsWith("__preview__") && !mClip.name.Contains("0_TPose"))
+                    {
+                        dict[mClip.name] = mClip;
+                    }
+                }
+            }
+
+            if (File.Exists(HibikiJumpAnimFbxPath))
+            {
+                foreach (Object obj in AssetDatabase.LoadAllAssetsAtPath(HibikiJumpAnimFbxPath))
+                {
+                    if (obj is AnimationClip jClip && !jClip.name.StartsWith("__preview__") && !jClip.name.Contains("0_TPose"))
+                    {
+                        dict[jClip.name] = jClip;
+                    }
+                }
+            }
+
             if (File.Exists(HibikiIdleAnimFbxPath))
             {
                 foreach (Object obj in AssetDatabase.LoadAllAssetsAtPath(HibikiIdleAnimFbxPath))
@@ -389,7 +416,57 @@ namespace DSH.Editor
                 dict[stateName] = candidate;
             }
 
+            if (File.Exists(CommonFallAnimFbxPath))
+            {
+                foreach (Object obj in AssetDatabase.LoadAllAssetsAtPath(CommonFallAnimFbxPath))
+                {
+                    if (obj is AnimationClip fallClip && !fallClip.name.StartsWith("__preview__") && !fallClip.name.Contains("0_TPose"))
+                    {
+                        dict[FighterAnimatorBridge.ClipFall] = fallClip;
+                        break;
+                    }
+                }
+            }
+
             return dict;
+        }
+
+        [MenuItem("DSH/美术/9. 导入并接入通用自由下落动画 (act_common_fall)", priority = 38)]
+        public static void SetupCommonFallAnimation()
+        {
+            if (EditorApplication.isPlaying)
+            {
+                Debug.LogError("[DSH-GM1] 请先退出 Play 模式，再执行导入菜单。");
+                return;
+            }
+            Avatar hibikiAvatar = AssetDatabase.LoadAssetAtPath<Avatar>(HibikiFbxPath);
+            if (hibikiAvatar == null || !hibikiAvatar.isValid || !hibikiAvatar.isHuman)
+            {
+                CharacterImportTool.ConfigureHibikiAssets();
+                hibikiAvatar = AssetDatabase.LoadAssetAtPath<Avatar>(HibikiFbxPath);
+            }
+            if (hibikiAvatar == null || !hibikiAvatar.isValid || !hibikiAvatar.isHuman)
+            {
+                Debug.LogError("[DSH-GM1] Hibiki Avatar 无效，无法导入 anim_common_fall.fbx。");
+                return;
+            }
+
+            if (!File.Exists(CommonFallAnimFbxPath))
+            {
+                Debug.LogError("[DSH-GM1] 未找到通用自由下落动画：" + CommonFallAnimFbxPath);
+                return;
+            }
+
+            if (!ConfigureSameRigAnimationFbx(CommonFallAnimFbxPath, hibikiAvatar)) return;
+
+            AnimatorController controller = BuildZeroTransitionController();
+            if (controller == null) return;
+
+            BindControllerToPrefab(HibikiPrefabPath, controller, addTwistDriver: true);
+            BuildProbePrefab(controller);
+            AssetDatabase.SaveAssets();
+            Debug.Log("[DSH-GM1] 已导入并接入通用自由下落动画 " + CommonFallAnimFbxPath + " → " + ControllerPath);
+            RunGm1RetargetAudit();
         }
 
         [MenuItem("DSH/美术/8. 导入并接入 Hibiki 专属主射动画与帧数据", priority = 37)]
@@ -456,6 +533,10 @@ namespace DSH.Editor
                 any |= ConfigureSameRigAnimationFbx(HibikiMainAnimFbxPath, sourceAvatar);
             if (File.Exists(HibikiIdleAnimFbxPath))
                 any |= ConfigureSameRigAnimationFbx(HibikiIdleAnimFbxPath, sourceAvatar);
+            if (File.Exists(HibikiMeleeAnimFbxPath))
+                any |= ConfigureSameRigAnimationFbx(HibikiMeleeAnimFbxPath, sourceAvatar);
+            if (File.Exists(HibikiJumpAnimFbxPath))
+                any |= ConfigureSameRigAnimationFbx(HibikiJumpAnimFbxPath, sourceAvatar);
             return any;
         }
 
@@ -567,6 +648,13 @@ namespace DSH.Editor
                 return false;
             }
 
+            // 防悬浮/陷地根高度错位（例如缺少蒙皮 _anim_carrier 时 hipsY 会异常飘到 2.29m+，切落地瞬间掉下 1.5m）
+            if (!isDownClip && (hipsRel.y > 1.45f || hipsRel.y < 0.35f))
+            {
+                summary = $"髋高悬浮或下陷错位 (hipsY={hipsRel.y:F2}m, headY={headRel.y:F2}m)";
+                return false;
+            }
+
             // 倒地动作：头部高度应明显压低（< 0.95m）
             if (isDownClip && headRel.y > 1.15f)
             {
@@ -616,8 +704,13 @@ namespace DSH.Editor
             float.IsNaN(v.x) || float.IsNaN(v.y) || float.IsNaN(v.z) ||
             float.IsInfinity(v.x) || float.IsInfinity(v.y) || float.IsInfinity(v.z);
 
-        private static bool ConfigureCommonAnimationsFbx(Avatar sourceAvatar) =>
-            ConfigureSameRigAnimationFbx(AnimFbxPath, sourceAvatar);
+        private static bool ConfigureCommonAnimationsFbx(Avatar sourceAvatar)
+        {
+            bool ok = ConfigureSameRigAnimationFbx(AnimFbxPath, sourceAvatar);
+            if (ok && File.Exists(CommonFallAnimFbxPath))
+                ok &= ConfigureSameRigAnimationFbx(CommonFallAnimFbxPath, sourceAvatar);
+            return ok;
+        }
 
         private static bool ConfigureSameRigAnimationFbx(string fbxPath, Avatar sourceAvatar)
         {
@@ -632,6 +725,7 @@ namespace DSH.Editor
             importer.animationType = ModelImporterAnimationType.Human;
             // anim_common_locomotion.fbx 已加入 _anim_carrier 锚点网格，根层级与 chr_hibiki.fbx 完全一致（chr_hibiki_rig -> Root -> Hips），
             // 直接用 CopyFromOther 复用 hibikiAvatar，彻底消除动画文件独立生成脏 T-Pose 导致的反关节与内八扭曲！
+            // 注意：绝不可在 CopyFromOther 前调用 ResetHumanoidAvatarCache，否则会把人型映射表清空导致全员摆大字（T-Pose）！
             importer.avatarSetup = ModelImporterAvatarSetup.CopyFromOther;
             importer.sourceAvatar = sourceAvatar;
             importer.importAnimation = true;

@@ -106,6 +106,9 @@ namespace DSH.Presentation
             _guardShield = CreateVfxPrimitive(PrimitiveType.Cylinder, "Guard shield", out _guardRenderer);
             _hitFlash = CreateVfxPrimitive(PrimitiveType.Sphere, "Impact flash", out _hitFlashRenderer);
             _thruster = CreateVfxPrimitive(PrimitiveType.Sphere, "Thruster flare", out _thrusterRenderer);
+
+            if (GetComponent<JumpThrusterVfx>() == null)
+                gameObject.AddComponent<JumpThrusterVfx>();
         }
 
         private void OnDestroy()
@@ -331,16 +334,36 @@ namespace DSH.Presentation
             bool rangedSwing = swing && move.Row.Type == MoveType.Ranged && !move.Row.IsProjectile;
             bool meleeSwing = swing && move.Row.Type == MoveType.Melee;
 
-            // 近战刀光（空挥=青白，命中停顿/命中瞬间=亮金）
+            // 近战打击光效（立花响拳脚三连为金色冲击波/踢击光弧，其余占位军刀为青白刀光）
             _attack.gameObject.SetActive(meleeSwing);
             if (meleeSwing)
             {
                 float length = move.Row.HitboxReach;
+                string id = move.Row.Id;
+                bool isHibikiMelee = id == "hibiki_n1" || id == "hibiki_n2" || id == "hibiki_n3";
                 _attack.localPosition = new Vector3(0f, move.Row.HitboxHeight, length * 0.5f);
-                _attack.localScale = new Vector3(0.22f, 0.16f, length);
-                Color bladeColor = (_sim.HitstopFrames > 0 || landedHitNow)
-                    ? new Color(1f, 0.85f, 0.25f, 1f)
-                    : new Color(0.55f, 0.95f, 1f, 1f);
+                if (id == "hibiki_n2")
+                    _attack.localScale = new Vector3(1.55f, 0.14f, length * 0.78f);
+                else if (id == "hibiki_n3")
+                    _attack.localScale = new Vector3(0.72f, 0.72f, length * 1.02f);
+                else if (id == "hibiki_n1")
+                    _attack.localScale = new Vector3(0.42f, 0.36f, length * 0.85f);
+                else
+                    _attack.localScale = new Vector3(0.22f, 0.16f, length);
+
+                Color bladeColor;
+                if (isHibikiMelee)
+                {
+                    bladeColor = (_sim.HitstopFrames > 0 || landedHitNow || id == "hibiki_n3")
+                        ? new Color(1f, 0.92f, 0.32f, 1f)
+                        : new Color(1f, 0.70f, 0.15f, 1f);
+                }
+                else
+                {
+                    bladeColor = (_sim.HitstopFrames > 0 || landedHitNow)
+                        ? new Color(1f, 0.85f, 0.25f, 1f)
+                        : new Color(0.55f, 0.95f, 1f, 1f);
+                }
                 SetVfxColor(_attackRenderer, bladeColor);
             }
 

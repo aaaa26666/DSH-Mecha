@@ -296,6 +296,10 @@ namespace DSH.Presentation
                 y = Line(ref y, lh, "roll " + _camera.CurrentRoll.ToString("0.0") + "deg"
                                      + "   lookAt w " + _camera.CurrentLookAtWeight.ToString("0.00")
                                      + "   rig " + _camera.CurrentRigBlend.ToString("0.00"));
+                y = Line(ref y, lh, "moveCam (F5): " + (_camera.EnableMoveCamera ? "ON" : "OFF")
+                                     + "   stage " + _camera.CurrentMoveCameraStage
+                                     + "   w " + _camera.MoveCameraWeight.ToString("0.00")
+                                     + "   fov " + _camera.EffectiveFov.ToString("0.0"));
             }
 
             if (showFrameMeter) DrawFrameMeter(p, ResolveMeterOpponent());

@@ -113,6 +113,8 @@ namespace DSH.Presentation
             Build();
             if (GetComponent<ProjectileVfxManager>() == null)
                 gameObject.AddComponent<ProjectileVfxManager>();
+            if (GetComponent<HitboxDebugVisualizer>() == null)
+                gameObject.AddComponent<HitboxDebugVisualizer>();
         }
 
         private void Build()
