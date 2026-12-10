@@ -8,6 +8,27 @@
 
 ---
 
+## 2026-12-10 · 通用空中自由下落动作、全身 Hurtbox/Hitbox 统一判定与近战拉齐
+
+### 结论
+
+1. **通用空中自由下落动作（`act_common_fall`）**：编写可复现的 Blender 5.3 脚本 `Tools/blender/generate_common_fall.py`，基于 `chr_hibiki_work.blend` 生成 60fps 1.0s 循环 `anim_common_fall.fbx`（优雅戒备非对称剪影，含蒙皮 `_anim_carrier`、`0_TPose` 基准与 `apply_scale_options='FBX_SCALE_ALL'` 解决 `hipsY=2.29m` 悬浮错位问题），并接入 `Gm1AnimationPipelineTool` 与防悬浮体检。
+2. **立花响格斗三连与跳跃表现**：接入 `hibiki_n1/n2/n3` 锁定高速突进、空挥不可取消与 `MoveCameraSolver`，同步接入跳跃动画与喷口特效。
+3. **全身 Hurtbox 与统一 Hitbox 判定**：新增纯 C# `Capsule3` / `HurtboxBuilder`（覆盖 2.00m 全身与倒地压低受击框），近战、即时远程与飞行弹丸全部统一由 `AttackHitbox × Hurtbox` 3D 胶囊相交判定；`AimAxisFor` 对所有 `lock_turn` 招式（含近战）启用 3D 目标胸口指向，修复空中俯冲主格打不中地面目标。新增 `HitboxDebugVisualizer`（Scene Gizmos + Play `F4` 半透明胶囊实时显示）。
+4. **近战判定拉齐再播动画**：`InRush` 近身刹车前先把攻方高度向目标拉齐；近战 Hitbox 命中瞬间由 `SimWorld.AlignMeleePairOnHit` 拉齐敌我高度、正对朝向与贴身间距（`MeleeAlignDistance = 1.45m`），并修正 `FighterAnimatorBridge` 在 Hitstop 顿帧前先切入受击第 0 帧。
+
+### 实测
+
+- 静态门禁：`[gates] PASS (C1/C2/C3/privacy, 30 simulation files scanned)`
+- fast 层：**324 / 324 通过**（含新增 `HitboxVolumeTests` 10 条、`HibikiMeleeTests` 空中俯冲与命中拉齐断言）
+- Unity 层：**待补跑**（编辑器占用中）
+
+### 刻意未做
+
+- **未修改 `Gravity = 45f` 物理基线**：确认"快落地像吸到地上"实为旧版 `anim_common_fall.fbx` 缺 `FBX_SCALE_ALL` 导致 `hipsY=2.29m → 0.78m` 瞬间落差，已回退试探性 `MaxFallSpeed` 改动，不污染模拟层既有手感。
+
+---
+
 ## 2026-12-09 · 立花响主射：独立飞行弹丸、常时回弹与 Step/着地手感修正
 
 ### 结论
