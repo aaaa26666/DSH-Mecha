@@ -1,135 +1,110 @@
 # Project DSH-Mecha
 
-3D 第三人称锁定 2v2 对战（EXVS Like 操作质感，机娘题材）。
-流程约束见 [docs/PROCESS.md](docs/PROCESS.md)，门槛证据见 [docs/GATE-EVIDENCE.md](docs/GATE-EVIDENCE.md)。
+> 3D 第三人称锁定 2v2 机娘对战动作游戏原型（EXVS Like 操作质感 · Unity 6 · 纯 C# 确定性模拟层）
 
 ---
 
-## 环境
+## 项目简介
 
-| 项 | 值 |
-| --- | --- |
-| Unity | 6000.3.30f1 |
-| 引擎路径 | `E:\Unity\Editors\6000.3.30f1\Editor\Unity.exe` |
-| 工程路径 | `E:\Unity\Projects\DSH-Mecha` |
-| 渲染管线 | URP 17.3.0 |
-| 输入 | Input System 1.20.1（禁止旧 Input Manager） |
-| 测试 | Test Framework 1.6.0 |
-| 缓存 | `%LOCALAPPDATA%\Unity` → `E:\Unity\Caches\LocalAppDataUnity`（目录联接） |
+**DSH-Mecha** 是一个面向 PC 单平台的 3D 高速锁定对战原型，围绕 **EXVS Like 机动与立回手感** 进行自底向上的工程与表现搭建，当前以 **立花响（Hibiki）** 作为首台实装测试机体。
 
----
+### 核心特性
 
-## 分层（不许破）
-
-```
-Assets/_Project/
-  Runtime/
-    Simulation/     DSH.Simulation      noEngineReferences = true   ← 纯 C#，禁止引用 UnityEngine
-    Presentation/   DSH.Presentation    引用 Simulation，可用引擎
-    InputLayer/     DSH.InputLayer      引用 Simulation + Unity.InputSystem
-  Editor/           DSH.Editor          仅编辑器，引用 Simulation
-  Tests/EditMode/   DSH.Tests.EditMode  引用 Simulation + TestRunner
-```
-
-**输入的接法**：`DSH.Simulation.IInputSource` 是接口，`InputSampler` 实现它，
-表现层用 `GetComponent<IInputSource>()` 拿 —— 所以 `DSH.Presentation` 不需要引用 `DSH.InputLayer`。
-
-**`DSH.Simulation` 为什么必须纯 C#**
-
-- 逻辑与表现分离（`C1`）：物理、动画、VFX、相机都不参与命中判定
-- 整数帧时间（`C2`）：模拟层不接受 `float dt`
-- 未来接联机回滚时不用重写（`adr/0001`）
-
-**验证方式**：往 Simulation 层写 `using UnityEngine;` 会得到
-`error CS0246: The type or namespace name 'Vector3' could not be found`。
-这不是纪律，是编译期硬失败。证据见 `docs/GATE-EVIDENCE.md` 的 G1-1。
+- **EXVS Like 高速机动与取消体系**
+  - 各向 Boost Dash（8 向输入量化 + 空中保高悬浮）、空中蹬踏（续跳）、虹 Step（无敌帧 + 永久切诱导 + 空中滞空）、BD→Step 直接取消、Zunda 连射与悬停耗气防御。
+  - 完整气槽经济与着地硬直：残量 ≥ 50% 恒定 20F，低于 50% 按二次曲线递增至过热 42F，触地即进入着地并回满气槽。
+- **武装与全身 Hitbox / Hurtbox 统一判定**
+  - **立花响主射（音击波）**：足止滞空发射独立飞行弹丸（36 m/s、60°/s 诱导、3 发常时逐发回弹，目标 Step 或阵亡永久切诱导）。
+  - **立花响主格斗（拳脚三连 N1→N2→N3）**：锁定三维高速俯冲突进、空挥不可取消惩罚、撞盾弹开硬直、命中瞬间敌我高度/朝向/贴身间距拉齐。
+  - **统一几何碰撞**：为全部模型建立覆盖 2.00m 全身的 3D 胶囊 `Hurtbox`（倒地自动压低贴地），所有近战、远程与飞行弹丸统一走 `Attack/Projectile Hitbox × Hurtbox` 连续扫掠判定，Play 中按 **`F4`** 实时显示。
+- **锁定镜头与表现层**
+  - Near / Far 双构型锁定相机、招式特写镜头求解、临界阻尼转身 + 重心侧倾、渲染插值去抖。
+  - 严格 `C4` 零连线 Animator（骨骼动画纯作表现，不做逻辑状态机），支持立花响与异构第二骨架 `Probe`（1.92m）双骨架 Humanoid 重定向、次级物理驱动与 Blender 可复现动画脚本。
+- **确定性双层架构（面向未来联机回滚）**
+  - `DSH.Simulation` 强制 `noEngineReferences = true`（零 `UnityEngine` 引用），按 **60Hz 整数逻辑帧** 与统一 `MechMath` 推进，全状态可哈希对拍。
+  - 纯 .NET 10 fast 测试层与 Unity EditMode 共用同一批 `Assets` 源码，约 **0.2 秒** 即可跑完 324 条确定性与玩法断言。
 
 ---
 
-## 常用命令
+## 工程结构
 
-**跑测试与门禁（推荐日常用 fast 层）**
-
-```powershell
-.\run-tests.ps1                     # 纯 .NET 测试 + C1/C2/C3 静态门禁，约 2 秒
-.\run-tests.ps1 -UpdateMeasure      # 纯 .NET 重算并覆盖 docs/MEASURE.md（免开 Unity）
-.\run-tests.ps1 -CheckSession       # 收工一键体检（fast 测试 + 门禁 + git/备份状态）
-.\run-tests.ps1 -Layer unity        # Unity Test Framework（自动预检 Temp/UnityLockfile）
-.\run-tests.ps1 -Layer all          # 两层都跑
-```
-
-两层编译的是 `Assets` 下**同一批源文件**，不是副本。语言版本钉 C# 9 与 Unity 6 对齐，
-所以 dotnet 能过、Unity 过不了的语法问题会在 fast 层立刻暴露。
-
-**只编译检查（Unity）**
-
-```powershell
-& "E:\Unity\Editors\6000.3.30f1\Editor\Unity.exe" `
-  -batchmode -quit -nographics `
-  -projectPath "E:\Unity\Projects\DSH-Mecha" `
-  -logFile "E:\Unity\compile.log"
-```
-
-**查找编译错误**
-
-```powershell
-Select-String -Path "E:\Unity\compile.log" -Pattern "error CS"
-```
-
-**dotnet SDK 位置**：`E:\dotnet\sdk10\dotnet.exe`（自包含 ZIP 解压，未装系统级，已加入用户 PATH）
-
----
-
-## 编辑器内菜单
-
-| 菜单 | 作用 |
-| --- | --- |
-| `DSH/训练/保存本局回放` | Play 中保存从第 0 帧开始的训练输入与遮挡记录（.dshr） |
-| `DSH/训练/复算回放并导出统计` | 在同配置训练场读取文件，校验终帧哈希后导出各机体命中、伤害和格挡 CSV |
-| `DSH/帧数据/生成 CSV 模板` | 写出带表头与 3 行示例的 `moves.csv`，并自校验 |
-| `DSH/帧数据/校验 CSV...` | 校验指定 CSV，失败时逐条报行号与列名 |
-| `DSH/场景/生成阶段 2 灰盒测试场` | 一键生成 `Assets/Scenes/Stage2_Blockout.unity`：地面 120×120、3 个高度层、遮挡柱、方块机体（1 玩家 + **2 靶子**）、**锁定相机 + 锁定指示框**、训练 HUD、起步 `moves.csv` |
-| `DSH/训练/重写 docs/MEASURE.md` | 重算标准对局的逐帧实测表并覆盖 `docs/MEASURE.md`（场景定义在 `MeasureReport`，改了手感数值就跑一次） |
-| `DSH/训练/预览 docs/MEASURE.md` | 同一份内容只打到 Console，不落盘 |
-
-CSV 规则见 `docs/PROCESS.md` §5.1：越界即失败并报行号，**不静默修正**。
-
-**生成测试场后要人看四件事**：
-1. 机体鼻尖（朝向指示块）是否朝他该朝的方向 —— 朝向算不出来，只能看（`GM-7` 同理）。
-2. 按 `Tab` 能否在两个靶子之间切换，锁定框是否跟得住（`G2-8` 的人工部分）。
-3. `sim_driver` 上的 `movesCsv` 是否已指向 `Assets/_Project/Data/framedata/a/moves.csv`。
-4. **镜头手感**：相机是否在机体**后上方俯视**（能看到脚下的地面）、机身是否落在画面中下部，而不是平视看背；
-   两机拉开 30m 后画面是否**变平**（Near → Far 构型）。另外专看一条：**侧移 BD → 松手 → 落地**，
-   镜头滚转应当"顺势摆正"，不是"卡一下、然后突然开始转"。完整十二条见 项目私有标定文档（不入库） §11；
-   滚转角的正负与俯视/仰视的侧移方向**只能看图定**。
-
-**操作（占位绑定，最终以 `S3` 为准；`Q31` 待定跳跃键）**
-
-| 动作 | 手柄 | 键鼠兜底 |
+| 模块 | 路径 | 职责 |
 | --- | --- | --- |
-| 射击 | □ / X | `J` |
-| 格斗 | △ / Y | `K` |
-| 跳跃 | × / A | `Space` |
-| Boost（BD） | RB / RT | `L`（**各向**：推摇杆决定飞行方向；锁定时也照摇杆飞，不被拉回目标） |
-| 防御 | LB / LT | `U` |
-| 锁定切换 | ○ / B | `Tab` |
-| 觉醒 | L3+R3 | `Shift+Ctrl` |
-| 移动 | 左摇杆 / 十字键 | `WASD` |
-| 首台靶机行为 | — | `F2` 循环切换静止、射击、防御、格斗、回避。另一台靶机可用于切锁 |
-| **实时帧数表** | — | `F3` 开关底部《街霸 6》风格 60F 双轨帧数表（随 `F1` 干净运行一并隐藏） |
-| **干净运行开关** | — | `F1`（隐藏全部数值 HUD；手感验收必须在干净运行下判断，§5.5） |
+| **模拟层** | `Assets/_Project/Runtime/Simulation/` | 纯 C#（禁止 `UnityEngine`）、60Hz 状态机、气槽、帧数据、Hitbox/Hurtbox 判定、弹丸与相机求解 |
+| **表现层** | `Assets/_Project/Runtime/Presentation/` | 角色渲染与插值、零连线动画桥、锁定相机、弹丸/跳跃 VFX、SF6 风格帧数表与 `F4` Hitbox 可视化 |
+| **输入层** | `Assets/_Project/Runtime/InputLayer/` | 基于 Unity Input System 的输入采样，通过 `IInputSource` 接口解耦表现层 |
+| **编辑器与测试** | `Assets/_Project/Editor/` · `Tests/` | 场景与动画一键产线、姿态体检与出图器、纯 .NET + Unity 双层自动化测试 |
+| **资产脚本** | `Tools/blender/` | 可复现的 Blender 动画生成与多视角验收脚本 |
 
 ---
 
-## 当前进度
+## 快速开始
+
+### 环境要求
+- **Unity**：`6000.3.30f1`（URP `17.3.0` + Input System `1.20.1`，禁用旧 Input Manager）
+- **.NET SDK**：`10.0.x`（用于纯 .NET fast 测试与静态门禁）
+
+### 常用命令
+```powershell
+.\run-tests.ps1                 # 静态门禁 (C1/C2/C3/隐私) + 纯 .NET fast 测试 (~0.2s)
+.\run-tests.ps1 -UpdateMeasure  # 重算并更新 docs/MEASURE.md（免开 Unity）
+.\run-tests.ps1 -CheckSession   # 收工一键体检（测试 + 门禁 + git/C16/备份状态）
+.\run-tests.ps1 -Layer unity    # Unity EditMode 测试（需先关闭 Unity 编辑器）
+.\backup.ps1                    # 同步分支、标签与 LFS 对象至本地异盘镜像
+```
+
+### 训练场操作（`Stage2_Blockout.unity`）
+
+| 动作 | 手柄 | 键盘 |
+| --- | --- | --- |
+| 移动 | 左摇杆 / 十字键 | `WASD` |
+| 射击 / 格斗 | □ / △（X / Y） | `J` / `K` |
+| 跳跃 / Boost（BD） | × / RB（A / RT） | `Space` / `L` |
+| 防御 / 切锁 / 觉醒 | LB / ○ / L3+R3 | `U` / `Tab` / `Shift+Ctrl` |
+| 训练辅助开关 | — | `F1` 干净运行 · `F2` 切换靶机行为 · `F3` 帧数表 · `F4` Hitbox 可视化 |
+
+---
+
+## 更新日志（Changelog）
+
+### 2026-12-10 · 通用空中自由下落、全身 Hitbox 判定与近战拉齐
+- **通用空中自由下落动作（`act_common_fall`）**：新增 Blender 自动化动画脚本 `Tools/blender/generate_common_fall.py`，基于 `chr_hibiki_work.blend` 生成 60fps 1.0s 循环的优雅戒备下落动作 `anim_common_fall.fbx`，补齐蒙皮 `_anim_carrier`、`0_TPose` 与 `FBX_SCALE_ALL` 缩放规范，修复原导入 `hipsY` 悬浮错位问题，并增加防悬浮体检与守卫测试。
+- **全身 Hurtbox 与统一 Hitbox 判定**：新增纯 C# `Capsule3` 与 `HurtboxBuilder`，为全部模型建立覆盖 2.00m 全身的受击胶囊（倒地自动压低贴地）；近战、即时远程与飞行弹丸统一走 3D 胶囊相交判定，新增 Scene Gizmos 与 Play 运行时 **`F4`** 半透明 Hitbox/Hurtbox 实时可视化。
+- **立花响格斗三连与空中主格修正**：实装 N1→N2→N3 拳脚三连（锁定三维俯冲突进、空挥锁定、撞盾弹开）与招式镜头求解；`AimAxisFor` 对所有 `lock_turn` 近战招式开启 3D 指向目标胸口，修复空中主格打不到地面目标；突进刹停与近战命中时自动拉齐敌我高度、正对朝向与贴身间距，并修正顿帧前切入受击第 0 帧。
+- **跳跃表现补齐**：接入立花响专属跳跃动作与喷口特效。
+- **测试规模**：fast 层提升至 **324 / 324 通过**。
+
+### 2026-12-09 · 立花响主射（音击波）、常时回弹与 Step / 着地修正
+- **独立飞行弹丸与常时回弹**：`proj_speed > 0` 招式改为在 `Active` 首帧生成 `ProjectileSim` 飞行弹丸，按 `proj_homing`（60°/s）限角追踪，目标 Step 或阵亡永久切诱导；新增 `reload` 常时逐发回弹并将弹药状态纳入确定性哈希。
+- **立花响专属待机与主射表现**：接入 `anim_hibiki_idle` 与 `anim_hibiki_main`（地面/空中两套），新增弹丸拖尾/命中闪光 VFX 与 `HibikiIdleSolesStayOnTheGround` 接地断言。
+- **Step 与着地手感修正**：支持 BD 中直接 Step 取消；Step 起手先面向锁定目标再按摇杆位移；空中 Step 全程滞空，收招切 `Fall`；触地立即进着地硬直，不再在地面拖完剩余 `DashEnd`。
+
+### 2026-12-08 · 临界阻尼转身、动画产线治理与姿态门禁
+- **BD / 走路朝向跟随**：将定速限幅改为**临界阻尼转身 + 角速度驱动侧倾（banking）**，配合 `0.5°` 收尾吸附，消除原地转盘生硬感与指数拖尾；BD 结束后保持朝向，使用武装时回正。
+- **动画来源清理与姿态门禁**：彻底移除第三方动捕素材并建立 `AnimationSourceGuardTests` 守卫；修正 Root Transform 为 `lockRootHeightY + heightFromFeet` 解决 `down` 倒地不贴地问题；新增 `UniMatePoseGate` 姿态体检与 CPU 骨架投影出图器 `GmAnimationPoseShooter`。
+
+### 2026-12-07 · 阶段 2 收尾：镜头手感校准、空中 Zunda 与帧数表
+- 完成锁定相机手感校准（滚转清零、转向速度、FOV 冲击、横向滞后与着地垂直阻尼）。
+- 补齐空中主射 3D 瞄准、Zunda 取消惯性继承、悬停耗气防御与《街霸 6》风格底部 60F 实时帧数表（`F3`）。
+
+### 2026-12-06 · 锁定系统、各向 BD、气槽经济与测试场
+- 实装手动锁定（仅目标阵亡时自动切锁）、Near/Far 双构型锁定相机、8 向 BD 与集中式取消表 `CancelRules`、空中蹬踏、空中 BD 保高、贴脸防重叠与防绕圈修正。
+- 落地 `Stage2_Blockout` 灰盒测试场一键生成器、训练回放（`.dshr`）确定性复算、自动生成的 `docs/MEASURE.md` 实测表与双层测试体系。
+
+### 2026-12-05 · 项目初始化与核心模拟层骨架
+- 搭建 Unity 6 + URP + Input System 工程与 `asmdef` 严格分层（`DSH.Simulation` 编译期隔离 `UnityEngine`）。
+- 落地 60Hz 整数帧逻辑状态机、CSV 帧数据驱动导入器、气槽基础循环、Git LFS / SmartMerge 与 `pre-commit` 自动门禁。
+
+---
+
+## 当前进度与下一步三行
 
 | 阶段 | 状态 |
 | --- | --- |
-| 0 玩法定义 | 未开始（文档模板待写） |
-| 1 架构骨架 | 达标：分层、`G1-1` 编译期验证、`G1-6` 双层测试、git 仓库（main + LFS + SmartMerge）、GitHub Actions CI 与静态门禁扫描均已落地 |
-| 2 垂直切片 | 程序侧全部收口（252/252 fast 测试全绿）：EXVS2IB 镜头手感、渲染插值去抖、空中 3D 主射与 Zunda 连射、悬停耗气防御、`G2-6` 干净运行光效与 SF6 帧数表已落地。 |
-| 3 2v2 规则与 AI | 准备开跑（下一步从 `G3-1`–`G3-3` Cost/复活唯一权威与 `G0-1` 边界断言、觉醒系统 `G3-6`/`G3-10` 起步）。 |
-| M 美术产线 | 进行中：`GM-1`（双骨架重定向不破形）与 `GM-3`（次级物理隔离）已有断言并通过；Hibiki 已进场景，动捕素材彻底移除，动画链路改走"原生剪辑 + 姿态门禁通过的 UniMate 动作" |
+| 阶段 1 · 架构骨架 | 达标（分层隔离、双层测试、CI、静态门禁与备份镜像） |
+| 阶段 2 · 垂直切片 | 达标（机动、锁定相机、主射弹丸、格斗三连、全身 Hitbox 与帧数表） |
+| 阶段 M · 美术与动画产线 | 进行中（Hibiki + 第二骨架重定向、通用自由下落/待机/主射/格斗/跳跃接入） |
+| 阶段 3 · 2v2 规则与 AI | 待开跑（队池 Cost 6000 毫点、复活结算、觉醒与 2v2 AI） |
 
 **下一步三行**（`P9` / §5.6 收工纪律）
 
@@ -137,87 +112,12 @@ CSV 规则见 `docs/PROCESS.md` §5.1：越界即失败并报行号，**不静�
 2. **下一步顺序**　① 关编辑器补跑 `.\run-tests.ps1 -Layer unity`，验 `CommonFallClipUsesSelfAuthoredFbxAndLoopsCleanly` 与 `HibikiIdleSolesStayOnTheGround`；② 在 Stage2 开 `F4` 实测空中主格对地命中、拉齐间距（`MeleeAlignDistance = 1.45m`）与下落/着地衔接手感；③ 进入 `G3-1/2/3` 队池 Cost 与复活结算。
 3. **验证入口**　日常改动跑 `.\run-tests.ps1`；关闭 Unity 编辑器后补跑 `.\run-tests.ps1 -Layer unity` 刷新 [docs/GATE-EVIDENCE.md](docs/GATE-EVIDENCE.md)；Play 中按 `F4` 实时检视 Hitbox/Hurtbox 胶囊。
 
-更细的改动清单与刻意未做项见 [docs/WORKLOG.md](docs/WORKLOG.md)。
-
 ---
 
-## 目录补充
+## 文档导航
 
-```
-AGENTS.md             AI 协作者入口规范（分层铁律 / 常用命令 / 提交与收工清单）
-.github/workflows/    GitHub Actions CI（push/PR 自动跑 fast 测试 + C1/C2/C3 门禁）
-Tests/PureDotnet/     DSH.Simulation.Tests.csproj   纯 .NET 测试工程（编译 Assets 下同一批源文件）
-run-tests.ps1         双层测试 / 静态门禁 / 纯 .NET 重写 MEASURE / 收工体检统一入口
-docs/PROCESS.md       过程约束（门禁条文，编号即引用）
-docs/GATE-EVIDENCE.md 门槛证据（只贴实测输出）
-docs/WORKLOG.md       工作记录（仅留最近批次；早期记录归档于 docs/worklogs/）
-docs/REFERENCES.md    数值与手感锚点索引（公开来源 + 自录实测统计；逐条标置信度，私有细节不入库）
-docs/MEASURE.md       标准对局的逐帧实测表（**生成物**：MeasureReport + 菜单/CLI 重写 + 漂移守卫）
-docs/captures/        录屏留档：命名/清单/回看纪律。视频不入库（.gitignore 排除），只把结论写回文档
-```
-
----
-
-## 版本控制
-
-**已初始化并已建公开仓**：`main` 分支、git-lfs 3.7.1、SmartMerge 驱动已配。
-远程 `origin` = **<https://github.com/aaaa26666/DSH-Mecha>**（public，2026-12-06 建）。
-
-已就位的规则：
-
-- `.gitignore` 排除 `Library/` `Temp/` `obj/` `Logs/` `UserSettings/`、Unity 在根目录自动生成的
-  `*.csproj` / `*.slnx`，以及 `Tests/PureDotnet/bin|obj`。
-  ⚠️ 手写的 `Tests/PureDotnet/DSH.Simulation.Tests.csproj` **是纳入版本控制的**，别误删。
-- `.gitattributes`：Unity YAML（`.unity` `.prefab` `.asset` `.anim` `.mat` `.controller`）
-  走 `unityyamlmerge`，避免场景被整份覆盖；贴图/模型/音频/视频/压缩包走 **LFS**。
-- `core.autocrlf=false` + `core.eol=lf`（仓库内局部设置），避免 Windows 上整仓 CRLF 反复变动。
-- **仓库是公开的**：第三方素材入库前必须先核许可（`C13`）；不提交密钥、账号、`.env`。
-
-**SmartMerge 驱动**（已配；换机器或重装 Unity 后要重配一次）：
-
-```powershell
-git config merge.unityyamlmerge.name "Unity SmartMerge"
-git config merge.unityyamlmerge.driver '"E:/Unity/Editors/6000.3.30f1/Editor/Data/Tools/UnityYAMLMerge.exe" merge -p %O %A %B %A'
-```
-
-**推送**
-
-```powershell
-git push              # 推 origin（GitHub 公开仓）。remote.pushDefault = origin
-```
-
-**本地镜像（防盘故障的第二份）**
-
-工程在 E 盘（磁盘 2），镜像在 G 盘（磁盘 0）——一块盘挂掉不会两个都没。
-
-```powershell
-.\backup.ps1          # 推分支 + 标签 + LFS 对象到 backup，并校验本地与镜像 HEAD 一致
-```
-
-镜像位置：`G:\DS项目汇总\_backup\DSH-Mecha.git`　远程名：`backup`（脚本里**显式** `git push backup --all`，所以不受 `pushDefault` 影响）
-
-> 备份缺口的变化：以前"只防盘故障、不防整机丢失"。现在 GitHub 上有公开副本，
-> 整机丢失也能从远端恢复 —— 代价是**代码与文档对所有人可见**。
-
-**提交前钩子（替代 CI 的第一道关）**
-
-已启用 `core.hooksPath = .githooks`，提交前自动跑 fast 层（约 2 秒）：
-
-```
-[pre-commit] fast tests ...
-[pre-commit] PASS
-```
-
-测试红了就提交不上去。绕过：`git commit --no-verify`（不建议）。
-
-**阶段门打 tag**：`gate-G1`、`gate-G2`、`gate-GM`……
-
----
-
-## 别做的事
-
-- 不要在 `DSH.Simulation` 里 `using UnityEngine` —— 编译不过，这是设计
-- 不要用 Animator 状态机做逻辑（`C4`）
-- 不要在模拟层传 `float dt`（`C2`）
-- 不要把 Cost 写成两套刻度（`C6`）
-- 不要为了让测试变绿改断言或跳过用例（`P7`）
+- [AGENTS.md](AGENTS.md) — AI 协作者速查手册与架构铁律（`C1`–`C16`）
+- [docs/PROCESS.md](docs/PROCESS.md) — 阶段门槛（`G0`–`G6` / `GM`）与完整工程规范
+- [docs/WORKLOG.md](docs/WORKLOG.md) — 最近批次详细改动记录与刻意未做项（早期归档见 [docs/worklogs/](docs/worklogs/)）
+- [docs/GATE-EVIDENCE.md](docs/GATE-EVIDENCE.md) — 阶段门槛实测原始证据
+- [docs/MEASURE.md](docs/MEASURE.md) — 标准对局逐帧实测表（由脚本自动生成）
