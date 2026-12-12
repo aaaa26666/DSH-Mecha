@@ -70,6 +70,13 @@ namespace DSH.Presentation
         private bool _hasHeldFacing;           // 是否已有保持中的朝向（用武装会解除）
         private float _crouchScale = 1f;
         private bool _hasAnimator;
+        private TrailRenderer _leftKick, _rightKick;
+        private bool _kickRigChecked;
+        private LineRenderer[] _rainbowBands;
+        private int _seenRainbow;
+        private Vector3 _rainbowOrigin, _rainbowAxis;
+        private float _rainbowAge;
+        private const float RainbowDuration = 0.19f;
 
         // G2-6 干净运行辨识度：纯表现层残影/闪光计时器（不回写模拟层 C1）
         private int _prevHitsLanded;
@@ -109,6 +116,120 @@ namespace DSH.Presentation
 
             if (GetComponent<JumpThrusterVfx>() == null)
                 gameObject.AddComponent<JumpThrusterVfx>();
+        }
+
+        private TrailRenderer CreateKickTrail(Transform foot)
+        {
+            var go = new GameObject("Hibiki kick arc");
+            go.transform.SetParent(foot, false);
+            var trail = go.AddComponent<TrailRenderer>();
+            trail.emitting = false;
+            trail.sharedMaterial = _vfxMaterial;
+            trail.time = 0.095f;
+            trail.minVertexDistance = 0.025f;
+            trail.numCapVertices = 3;
+            trail.endWidth = 0f;
+            trail.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            trail.receiveShadows = false;
+            return trail;
+        }
+
+        // 仅跟随美术骨架。二段先用另一只脚点踢，两道轨迹共用一次模拟命中。
+        private bool UpdateKickTrails(MoveRuntime move)
+        {
+            string id = move?.Row.Id;
+            bool kicking = move != null && !move.InRush &&
+                (id == "hibiki_s1" || id == "hibiki_s2" || id == "hibiki_s3");
+            if (kicking && !_kickRigChecked)
+            {
+                _kickRigChecked = true;
+                Animator rig = GetComponentInChildren<Animator>();
+                if (rig != null && rig.isHuman && rig.isInitialized && _vfxMaterial != null)
+                {
+                    Transform left = rig.GetBoneTransform(HumanBodyBones.LeftFoot);
+                    Transform right = rig.GetBoneTransform(HumanBodyBones.RightFoot);
+                    if (left != null && right != null)
+                    {
+                        _leftKick = CreateKickTrail(left);
+                        _rightKick = CreateKickTrail(right);
+                    }
+                }
+            }
+            if (_leftKick == null || _rightKick == null) return false;
+            bool mirror = kicking && move.SideSign < 0;
+            bool lead = kicking && id == "hibiki_s2" && move.Frame >= 3 && move.Frame <= 8;
+            bool main = kicking && move.Frame >= move.Row.HitboxFrom - 4 && move.Frame <= move.Row.HitboxTo;
+            SetKickTrail(mirror ? _rightKick : _leftKick, lead, false);
+            SetKickTrail(mirror ? _leftKick : _rightKick, main, id == "hibiki_s3");
+            return kicking;
+        }
+
+        private void SetKickTrail(TrailRenderer trail, bool emit, bool finisher)
+        {
+            if (trail.emitting == emit) return;
+            if (emit)
+            {
+                trail.Clear();
+                trail.startWidth = finisher ? 0.19f : 0.11f;
+                SetVfxColor(trail, finisher ? new Color(1f, 0.92f, 0.32f) : new Color(1f, 0.63f, 0.10f));
+            }
+            trail.emitting = emit;
+        }
+
+        // 虹光留在起步点，重新起格或转身时不会随骨架旋转。
+        private void UpdateRainbow(float dt)
+        {
+            if (_seenRainbow != _sim.RainbowCount)
+            {
+                _seenRainbow = _sim.RainbowCount;
+                if (_sim.IsRainbowStep && _vfxMaterial != null)
+                {
+                    if (_rainbowBands == null)
+                    {
+                        _rainbowBands = new LineRenderer[7];
+                        for (int i = 0; i < _rainbowBands.Length; i++)
+                        {
+                            var go = new GameObject("Rainbow step band");
+                            go.transform.SetParent(transform, false);
+                            var band = go.AddComponent<LineRenderer>();
+                            band.useWorldSpace = true;
+                            band.sharedMaterial = _vfxMaterial;
+                            band.positionCount = 13;
+                            band.numCapVertices = 2;
+                            band.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                            band.receiveShadows = false;
+                            SetVfxColor(band, Color.HSVToRGB(i * 0.125f, 0.78f, 1f));
+                            _rainbowBands[i] = band;
+                        }
+                    }
+                    Vector3 velocity = new Vector3(_sim.Velocity.X, 0f, _sim.Velocity.Y);
+                    _rainbowAxis = velocity.normalized;
+                    _rainbowOrigin = transform.position + Vector3.up * 0.84f -
+                        velocity * (_sim.StateFrame * MechMath.SecondsPerFrame);
+                    _rainbowAge = 0f;
+                }
+            }
+            if (_rainbowBands == null || _rainbowAge >= RainbowDuration) return;
+            _rainbowAge += dt;
+            float t = Mathf.Clamp01(_rainbowAge / RainbowDuration);
+            Vector3 across = Vector3.Cross(Vector3.up, _rainbowAxis);
+            for (int i = 0; i < _rainbowBands.Length; i++)
+            {
+                LineRenderer band = _rainbowBands[i];
+                band.enabled = t < 1f;
+                if (!band.enabled) continue;
+                band.startWidth = 0.048f * (1f - t);
+                band.endWidth = 0.008f * (1f - t);
+                float dy = (3 - i) * 0.055f;
+                for (int k = 0; k < band.positionCount; k++)
+                {
+                    float u = k / (band.positionCount - 1f);
+                    float arc = 4f * u * (1f - u);
+                    band.SetPosition(k, _rainbowOrigin +
+                        _rainbowAxis * (0.5f * t + u * (0.75f + 1.8f * t)) +
+                        Vector3.up * (dy + arc * 0.24f) + across * ((u - 0.5f) * (1f + dy)));
+                }
+            }
         }
 
         private void OnDestroy()
@@ -185,11 +306,12 @@ namespace DSH.Presentation
             //
             // 四种情形分开处理，顺序有意义：
             //   1. BD 中：目标 = `_sim.DashFacing`
-            //   2. 走路/地面加速且有速度：目标 = 速度方向
+            //   2. 走路/地面加速跟速度方向，自由升降跟摇杆方向
             //      （不能用 `_sim.Facing` —— 锁定期它挂着 `LockHoldsFacing`，会把人固定朝敌人）
             //   3. 用武装（`ResetsBodyTurn`）：回正到 `_sim.Facing`，解除保持
             //   4. 其余（Idle / Jump / Fall 等无输入）：保持 `_heldFacingDeg`，不回落到 `_sim.Facing`
             bool inBoostDash = FighterStates.IsDashLike(_sim.State);
+            Vec2 airDirection = _sim.AirSteerDirection;
             bool movingOnGround = (_sim.State == FighterState.Walk || _sim.State == FighterState.Boost)
                                   && _sim.Velocity.SqrLength > 0.01f;
 
@@ -202,13 +324,14 @@ namespace DSH.Presentation
                     boostDashTurnResponseSeconds, dt);
                 _hasHeldFacing = true;
             }
-            else if (movingOnGround)
+            else if (movingOnGround || airDirection.SqrLength > 0f)
             {
-                // 走路也跟输入方向（需求：走路要跟随输入方向改朝向）
+                // 空中转身先响应输入，让 BD 惯性沿原方向逐步转弯。
+                Vec2 turnDirection = movingOnGround ? _sim.Velocity : airDirection;
                 if (!_hasHeldFacing) _heldFacingDeg = MechMath.RadiansToDegrees(facing);
                 BoostDashQuantizer.CriticalDampTurn(
                     ref _heldFacingDeg, ref _turnVelocity,
-                    MechMath.RadiansToDegrees(MechMath.Atan2(_sim.Velocity.Y, _sim.Velocity.X)),
+                    MechMath.RadiansToDegrees(MechMath.Atan2(turnDirection.Y, turnDirection.X)),
                     walkTurnResponseSeconds, dt);
                 _hasHeldFacing = true;
             }
@@ -332,7 +455,8 @@ namespace DSH.Presentation
             bool swing = move != null && move.HasHitbox;
             // 独立飞行弹丸（如 hibiki_main）由 ProjectileVfxManager 接管视觉，不再画旧直条激光柱
             bool rangedSwing = swing && move.Row.Type == MoveType.Ranged && !move.Row.IsProjectile;
-            bool meleeSwing = swing && move.Row.Type == MoveType.Melee;
+            bool kickTrail = UpdateKickTrails(move);
+            bool meleeSwing = swing && move.Row.Type == MoveType.Melee && !kickTrail;
 
             // 近战打击光效（立花响拳脚三连为金色冲击波/踢击光弧，其余占位军刀为青白刀光）
             _attack.gameObject.SetActive(meleeSwing);
@@ -340,7 +464,9 @@ namespace DSH.Presentation
             {
                 float length = move.Row.HitboxReach;
                 string id = move.Row.Id;
-                bool isHibikiMelee = id == "hibiki_n1" || id == "hibiki_n2" || id == "hibiki_n3";
+                bool isHibikiMelee = id == "hibiki_n1" || id == "hibiki_n2" || id == "hibiki_n3"
+                                  || id == "hibiki_s1" || id == "hibiki_s2" || id == "hibiki_s3";
+                bool isHibikiFinisher = id == "hibiki_n3" || id == "hibiki_s3";
                 _attack.localPosition = new Vector3(0f, move.Row.HitboxHeight, length * 0.5f);
                 if (id == "hibiki_n2")
                     _attack.localScale = new Vector3(1.55f, 0.14f, length * 0.78f);
@@ -348,13 +474,19 @@ namespace DSH.Presentation
                     _attack.localScale = new Vector3(0.72f, 0.72f, length * 1.02f);
                 else if (id == "hibiki_n1")
                     _attack.localScale = new Vector3(0.42f, 0.36f, length * 0.85f);
+                else if (id == "hibiki_s1")
+                    _attack.localScale = new Vector3(1.48f, 0.14f, length * 0.78f);
+                else if (id == "hibiki_s2")
+                    _attack.localScale = new Vector3(1.32f, 0.28f, length * 0.82f);
+                else if (id == "hibiki_s3")
+                    _attack.localScale = new Vector3(1.76f, 0.34f, length * 0.92f);
                 else
                     _attack.localScale = new Vector3(0.22f, 0.16f, length);
 
                 Color bladeColor;
                 if (isHibikiMelee)
                 {
-                    bladeColor = (_sim.HitstopFrames > 0 || landedHitNow || id == "hibiki_n3")
+                    bladeColor = (_sim.HitstopFrames > 0 || landedHitNow || isHibikiFinisher)
                         ? new Color(1f, 0.92f, 0.32f, 1f)
                         : new Color(1f, 0.70f, 0.15f, 1f);
                 }
@@ -451,6 +583,7 @@ namespace DSH.Presentation
             }
 
             // BD / Step 机背喷口光焰（干净运行下清晰分辨闪避起步）
+            UpdateRainbow(dt);
             bool showThruster = _sim.State == FighterState.BoostDash || _sim.State == FighterState.Step;
             _thruster.gameObject.SetActive(showThruster);
             if (showThruster)

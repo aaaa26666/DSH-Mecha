@@ -34,6 +34,7 @@ namespace DSH.Editor
         public const string HibikiMainAnimFbxPath = HibikiAnimDir + "/anim_hibiki_main.fbx";
         public const string HibikiIdleAnimFbxPath = HibikiAnimDir + "/anim_hibiki_idle.fbx";
         public const string HibikiMeleeAnimFbxPath = HibikiAnimDir + "/anim_hibiki_melee.fbx";
+        public const string HibikiSideMeleeAnimFbxPath = HibikiAnimDir + "/anim_hibiki_side_melee.fbx";
         public const string HibikiJumpAnimFbxPath = HibikiAnimDir + "/anim_hibiki_jump.fbx";
         public const string HibikiMovesCsvPath = "Assets/_Project/Data/framedata/hibiki/moves.csv";
         public const string ControllerPath = AnimDir + "/ac_common_fighter.controller";
@@ -358,6 +359,17 @@ namespace DSH.Editor
                 }
             }
 
+            if (File.Exists(HibikiSideMeleeAnimFbxPath))
+            {
+                foreach (Object obj in AssetDatabase.LoadAllAssetsAtPath(HibikiSideMeleeAnimFbxPath))
+                {
+                    if (obj is AnimationClip smClip && !smClip.name.StartsWith("__preview__") && !smClip.name.Contains("0_TPose"))
+                    {
+                        dict[smClip.name] = smClip;
+                    }
+                }
+            }
+
             if (File.Exists(HibikiJumpAnimFbxPath))
             {
                 foreach (Object obj in AssetDatabase.LoadAllAssetsAtPath(HibikiJumpAnimFbxPath))
@@ -535,9 +547,126 @@ namespace DSH.Editor
                 any |= ConfigureSameRigAnimationFbx(HibikiIdleAnimFbxPath, sourceAvatar);
             if (File.Exists(HibikiMeleeAnimFbxPath))
                 any |= ConfigureSameRigAnimationFbx(HibikiMeleeAnimFbxPath, sourceAvatar);
+            if (File.Exists(HibikiSideMeleeAnimFbxPath))
+                any |= ConfigureSameRigAnimationFbx(HibikiSideMeleeAnimFbxPath, sourceAvatar);
             if (File.Exists(HibikiJumpAnimFbxPath))
                 any |= ConfigureSameRigAnimationFbx(HibikiJumpAnimFbxPath, sourceAvatar);
             return any;
+        }
+
+        [MenuItem("DSH/美术/10. 导入并接入 Hibiki 横格动画与帧数据", priority = 39)]
+        public static void SetupHibikiSideMeleeAndFrameData()
+        {
+            if (EditorApplication.isPlaying)
+            {
+                Debug.LogError("[DSH-Hibiki] 请先退出 Play 模式，再执行导入菜单。");
+                return;
+            }
+
+            Avatar hibikiAvatar = AssetDatabase.LoadAssetAtPath<Avatar>(HibikiFbxPath);
+            if (hibikiAvatar == null || !hibikiAvatar.isValid || !hibikiAvatar.isHuman)
+            {
+                CharacterImportTool.ConfigureHibikiAssets();
+                hibikiAvatar = AssetDatabase.LoadAssetAtPath<Avatar>(HibikiFbxPath);
+            }
+            if (hibikiAvatar == null || !hibikiAvatar.isValid || !hibikiAvatar.isHuman)
+            {
+                Debug.LogError("[DSH-Hibiki] Hibiki Avatar 无效，无法导入横格动画。");
+                return;
+            }
+
+            if (File.Exists(HibikiSideMeleeAnimFbxPath))
+            {
+                if (!ConfigureSameRigAnimationFbx(HibikiSideMeleeAnimFbxPath, hibikiAvatar))
+                    return;
+            }
+            else
+            {
+                Debug.LogWarning("[DSH-Hibiki] 尚未找到 " + HibikiSideMeleeAnimFbxPath + "，仅同步帧数据。");
+            }
+
+            AnimatorController controller = BuildZeroTransitionController();
+            if (controller == null) return;
+
+            BindControllerToPrefab(HibikiPrefabPath, controller, addTwistDriver: true);
+            BuildProbePrefab(controller);
+
+            if (File.Exists(HibikiMovesCsvPath))
+            {
+                FrameDataPostprocessor.Import(HibikiMovesCsvPath);
+                AssetDatabase.ImportAsset(HibikiMovesCsvPath, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+            }
+
+            if (File.Exists(Stage2ScenePath))
+            {
+                Scene active = SceneManager.GetActiveScene();
+                if (active.path != Stage2ScenePath)
+                    active = EditorSceneManager.OpenScene(Stage2ScenePath, OpenSceneMode.Single);
+
+                SimulationDriver driver = Object.FindFirstObjectByType<SimulationDriver>();
+                if (driver != null && File.Exists(HibikiMovesCsvPath))
+                {
+                    string assetPath = Path.ChangeExtension(HibikiMovesCsvPath, ".asset");
+                    TextAsset csv = AssetDatabase.LoadAssetAtPath<TextAsset>(HibikiMovesCsvPath);
+                    FrameDataAsset asset = AssetDatabase.LoadAssetAtPath<FrameDataAsset>(assetPath);
+                    var so = new SerializedObject(driver);
+                    so.FindProperty("playerMovesCsv").objectReferenceValue = csv;
+                    so.FindProperty("playerImportedMoves").objectReferenceValue = asset;
+                    so.ApplyModifiedPropertiesWithoutUndo();
+                    EditorUtility.SetDirty(driver);
+                    EditorSceneManager.MarkSceneDirty(active);
+                    EditorSceneManager.SaveScene(active);
+                }
+            }
+
+            AssetDatabase.SaveAssets();
+
+            // 对新增的横格剪辑做双骨架重定向与髋高防悬浮体检
+            Dictionary<string, AnimationClip> clips = LoadAllCommonClips();
+            GameObject hibikiPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(HibikiPrefabPath);
+            GameObject probePrefab = AssetDatabase.LoadAssetAtPath<GameObject>(ProbePrefabPath);
+            if (hibikiPrefab != null && probePrefab != null)
+            {
+                string[] sideClips =
+                {
+                    FighterAnimatorBridge.ClipHibikiS1,
+                    FighterAnimatorBridge.ClipHibikiS2,
+                    FighterAnimatorBridge.ClipHibikiS3,
+                    FighterAnimatorBridge.ClipHibikiS1Left,
+                    FighterAnimatorBridge.ClipHibikiS2Left,
+                    FighterAnimatorBridge.ClipHibikiS3Left,
+                };
+                GameObject hInst = (GameObject)PrefabUtility.InstantiatePrefab(hibikiPrefab);
+                GameObject pInst = (GameObject)PrefabUtility.InstantiatePrefab(probePrefab);
+                try
+                {
+                    Animator hAnim = hInst.GetComponentInChildren<Animator>();
+                    Animator pAnim = pInst.GetComponentInChildren<Animator>();
+                    var sb = new StringBuilder();
+                    sb.AppendLine("[DSH-Hibiki] 横格踢技三连双骨架姿态体检：");
+                    foreach (string cname in sideClips)
+                    {
+                        if (!clips.TryGetValue(cname, out AnimationClip c) || c == null)
+                        {
+                            Debug.LogError("[DSH-Hibiki] 缺失横格剪辑：" + cname);
+                            continue;
+                        }
+                        bool okH = AuditClipOnAnimator(hAnim, c, false, out string msgH);
+                        bool okP = AuditClipOnAnimator(pAnim, c, false, out string msgP);
+                        sb.AppendLine($"  {(okH && okP ? "✅" : "❌")} {cname,-18} ({c.length:F2}s) | Hibiki: {msgH} | Probe: {msgP}");
+                        if (!okH || !okP)
+                            Debug.LogError($"[DSH-Hibiki] 横格剪辑 {cname} 姿态体检失败: H={msgH}, P={msgP}");
+                    }
+                    Debug.Log(sb.ToString());
+                }
+                finally
+                {
+                    Object.DestroyImmediate(hInst);
+                    Object.DestroyImmediate(pInst);
+                }
+            }
+
+            RunGm1RetargetAudit();
         }
 
         private static int ConfigureUniMateAnimationsIfPresent()

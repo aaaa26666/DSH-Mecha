@@ -39,6 +39,7 @@ namespace DSH.Presentation
             Guard,
             BoostDash,
             DashEnd,
+            RainbowStep,
             StepInvuln,
             Step,
             Hitstop,
@@ -175,6 +176,7 @@ namespace DSH.Presentation
                 case FighterState.DashEnd:
                     return FrameCellKind.DashEnd;
                 case FighterState.Step:
+                    if (f.IsRainbowStep) return FrameCellKind.RainbowStep;
                     return f.Invulnerable ? FrameCellKind.StepInvuln : FrameCellKind.Step;
                 case FighterState.Jump:
                 case FighterState.Fall:
@@ -220,7 +222,7 @@ namespace DSH.Presentation
                                  + ", h " + p.Height.ToString("0.00") + ")");
             y = Line(ref y, lh, "hits " + p.HitsLanded + "   damage " + p.DamageDealt + "   blocks " + p.Blocks);
             y = Line(ref y, lh, "dodge streak " + p.ConsecutiveDodges + "   hit > BD " + p.HitToBoostCancels
-                                 + "   hit > Step " + p.HitToStepCancels);
+                                 + "   hit > Step " + p.HitToStepCancels + "   rainbow " + p.RainbowCount);
             y = Line(ref y, lh, "buffer " + (p.HasBufferedInput ? "PENDING" : "-")
                                  + "   invuln " + (p.Invulnerable ? "Y" : "N"));
 
@@ -325,8 +327,8 @@ namespace DSH.Presentation
             // 顶行：当前帧状态 + 招式 S/A/R + 实时帧差
             string livePhase = p1.Move != null
                 ? p1.Move.Row.Id.ToUpperInvariant() + " " + p1.Move.Frame + "/" + p1.Move.Row.TotalFrames
-                  + " [" + p1.Move.Phase + (p1.Move.CancelWindowOpen ? "+CANCEL" : "") + "]"
-                : FighterStates.ToDisplayName(p1.State) + " f" + p1.StateFrame;
+                  + " [" + p1.Move.Phase + (p1.Move.CancelWindowOpen ? "+CANCEL" : "") + (p1.Move.AllowsRainbow ? "+RAINBOW" : "") + "]"
+                : (p1.IsRainbowStep ? "RAINBOW STEP" : FighterStates.ToDisplayName(p1.State)) + " f" + p1.StateFrame;
 
             string advStr = _lastAdvantage > 0 ? ("+" + _lastAdvantage + "F") : (_lastAdvantage + "F");
             string header = "FRAME METER (F3)   NOW: " + livePhase
@@ -415,6 +417,7 @@ namespace DSH.Presentation
                 case FrameCellKind.Guard:          return new Color(0.66f, 0.33f, 0.97f, 0.95f); // 紫：防御
                 case FrameCellKind.BoostDash:      return new Color(0.02f, 0.71f, 0.83f, 0.95f); // 青：BD
                 case FrameCellKind.DashEnd:        return new Color(0.39f, 0.46f, 0.55f, 0.90f); // 灰蓝：BD 滑行收尾
+                case FrameCellKind.RainbowStep:    return new Color(0.93f, 0.32f, 1f, 0.98f);
                 case FrameCellKind.StepInvuln:     return new Color(0.98f, 0.98f, 1.00f, 0.98f); // 纯白：Step 无敌帧
                 case FrameCellKind.Step:           return new Color(0.76f, 0.82f, 0.88f, 0.90f); // 浅灰：Step 非无敌帧
                 case FrameCellKind.Hitstop:        return new Color(0.98f, 0.80f, 0.08f, 0.98f); // 亮黄：Hitstop 顿帧

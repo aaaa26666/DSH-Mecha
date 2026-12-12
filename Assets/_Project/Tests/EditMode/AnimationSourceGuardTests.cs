@@ -162,11 +162,48 @@ namespace DSH.Tests.EditMode
                 FighterAnimatorBridge.ClipSlash, FighterAnimatorBridge.ClipHibikiIdle, FighterAnimatorBridge.ClipHibikiMainGround, FighterAnimatorBridge.ClipHibikiMainAir,
                 FighterAnimatorBridge.ClipHibikiMeleeRush, FighterAnimatorBridge.ClipHibikiN1,
                 FighterAnimatorBridge.ClipHibikiN2, FighterAnimatorBridge.ClipHibikiN3,
+                FighterAnimatorBridge.ClipHibikiJumpStart, FighterAnimatorBridge.ClipHibikiJumpLoop,
+                FighterAnimatorBridge.ClipHibikiS1, FighterAnimatorBridge.ClipHibikiS2, FighterAnimatorBridge.ClipHibikiS3,
+                FighterAnimatorBridge.ClipHibikiS1Left, FighterAnimatorBridge.ClipHibikiS2Left, FighterAnimatorBridge.ClipHibikiS3Left,
             };
 
             foreach (string name in required)
                 Assert.IsTrue(stateNames.Contains(name),
                     "FighterAnimatorBridge 会请求状态 " + name + "，但控制器内无此槽位（运行时会静默失败）");
+        }
+
+        [TestCase(FighterAnimatorBridge.ClipHibikiS1, 40)]
+        [TestCase(FighterAnimatorBridge.ClipHibikiS1Left, 40)]
+        [TestCase(FighterAnimatorBridge.ClipHibikiS2, 46)]
+        [TestCase(FighterAnimatorBridge.ClipHibikiS2Left, 46)]
+        [TestCase(FighterAnimatorBridge.ClipHibikiS3, 52)]
+        [TestCase(FighterAnimatorBridge.ClipHibikiS3Left, 52)]
+        public void HibikiKickClipMatchesExport(string stateName, int frames)
+        {
+            AssertHibikiExport(stateName, frames, false, "anim_hibiki_side_melee.fbx");
+        }
+
+        [TestCase(FighterAnimatorBridge.ClipHibikiJumpStart, 10, false)]
+        [TestCase(FighterAnimatorBridge.ClipHibikiJumpLoop, 42, true)]
+        public void HibikiJumpClipMatchesExport(string stateName, int frames, bool loop)
+        {
+            AssertHibikiExport(stateName, frames, loop, "anim_hibiki_jump.fbx");
+        }
+
+        private static void AssertHibikiExport(string stateName, int frames, bool loop, string file)
+        {
+            var controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(ControllerPath);
+            Assert.IsNotNull(controller);
+            var state = System.Array.Find(controller.layers[0].stateMachine.states,
+                child => child.state.name == stateName).state;
+            Assert.IsNotNull(state);
+            var clip = state.motion as AnimationClip;
+            Assert.IsNotNull(clip);
+            Assert.AreEqual(HibikiDir + "/" + file, AssetDatabase.GetAssetPath(clip));
+            Assert.AreEqual(stateName, clip.name);
+            Assert.IsTrue(clip.humanMotion);
+            Assert.AreEqual(loop, clip.isLooping);
+            Assert.AreEqual(frames / 60f, clip.length, 0.001f);
         }
 
         [Test]

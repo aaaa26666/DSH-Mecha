@@ -99,6 +99,8 @@ namespace DSH.Presentation
         private MoveCameraPlan _lastMovePlan;
         private float _moveCamWeight;
         private float _moveCamFovOffset;
+        private float _moveCamRoll;
+        private bool _sideOrbit;
         private float _lastMoveBlendOutSeconds = 0.14f;
         private Vector3 _moveCamPos;
         private Vector3 _moveCamLookAt;
@@ -204,6 +206,8 @@ namespace DSH.Presentation
                 _lastMovePlan = MoveCameraPlan.Inactive;
                 _moveCamWeight = 0f;
                 _moveCamPosInitialized = false;
+                _moveCamRoll = 0f;
+                _sideOrbit = false;
                 FollowFallback(dt);
             }
         }
@@ -250,7 +254,8 @@ namespace DSH.Presentation
                 {
                     bool melee = player.Move != null && player.Move.Row.Type == MoveType.Melee;
                     bool isFinisher = player.Move != null
-                        && string.Equals(player.Move.Row.Id, "hibiki_n3", StringComparison.OrdinalIgnoreCase);
+                        && (string.Equals(player.Move.Row.Id, "hibiki_n3", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(player.Move.Row.Id, "hibiki_s3", StringComparison.OrdinalIgnoreCase));
                     shake.Play(isFinisher ? 4 : (melee ? 3 : 1));
                 }
                 else if (player.Blocks > _prevPlayerBlocks)
@@ -343,6 +348,8 @@ namespace DSH.Presentation
                 _lastMovePlan = MoveCameraPlan.Inactive;
                 _moveCamWeight = 0f;
                 _moveCamPosInitialized = false;
+                _moveCamRoll = 0f;
+                _sideOrbit = false;
                 FollowFallback(dt);
                 return;
             }
@@ -358,6 +365,7 @@ namespace DSH.Presentation
             //    （上机反馈的"镜头惯性太快、飞出去"）。取 0.85 保留轻微惯性，
             //    剩下 15% 由极坐标在后续帧补齐 —— 仍然远好于旧行为的"落后 6 米"。
             Vector3 focusNow = SimulationDriver.ToUnity(playerFoot) + Vector3.up * cfg.ChestHeight;
+            Vector3 focusDelta = _focusInitialized ? focusNow - _prevFocus : Vector3.zero;
             if (_focusInitialized)
             {
                 Vector3 travel = (focusNow - _prevFocus) * Mathf.Clamp01(cfg.CameraFocusTravelScale);
@@ -434,6 +442,7 @@ namespace DSH.Presentation
             _lastMovePlan = movePlan;
             if (movePlan.Active && movePlan.HasPoseOverride)
             {
+                _sideOrbit = player.Move != null && player.Move.SideSign != 0;
                 _lastMoveBlendOutSeconds = Mathf.Max(0.05f, movePlan.BlendOutSeconds);
                 Vector3 rawMovePos = SimulationDriver.ToUnity(movePlan.Position);
                 Vector3 movePos = ResolveCollision(anchor, rawMovePos);
@@ -454,7 +463,9 @@ namespace DSH.Presentation
                 }
                 else
                 {
-                    float followK = 1f - Mathf.Exp(-Mathf.Max(0f, dt) / 0.045f);
+                    // 横格机位已按逻辑帧走弧，缩短二次滤波，保留命中顿帧内的拉远。
+                    float tau = _sideOrbit ? 0.028f : 0.045f;
+                    float followK = 1f - Mathf.Exp(-Mathf.Max(0f, dt) / tau);
                     _moveCamPos = Vector3.Lerp(_moveCamPos, movePos, followK);
                     _moveCamLookAt = Vector3.Lerp(_moveCamLookAt, moveLook, followK);
                 }
@@ -464,7 +475,15 @@ namespace DSH.Presentation
             }
             else if (_moveCamWeight > 0f)
             {
-                float outK = 1f - Mathf.Exp(-Mathf.Max(0f, dt) / Mathf.Max(0.05f, _lastMoveBlendOutSeconds));
+                // 取消时带走旧机位，避免虹 Step 或 BD 后还盯着原地。
+                if (_sideOrbit)
+                {
+                    _moveCamPos += focusDelta;
+                    _moveCamLookAt += focusDelta;
+                }
+                float exitTime = _sideOrbit && (player.IsRainbowStep || player.State == FighterState.BoostDash)
+                    ? 0.055f : _lastMoveBlendOutSeconds;
+                float outK = 1f - Mathf.Exp(-Mathf.Max(0f, dt) / Mathf.Max(0.05f, exitTime));
                 _moveCamWeight = Mathf.Lerp(_moveCamWeight, 0f, outK);
                 if (_moveCamWeight < 0.005f)
                 {
@@ -480,6 +499,15 @@ namespace DSH.Presentation
             Vector3 finalPosition = _moveCamWeight > 0.001f && _moveCamPosInitialized
                 ? Vector3.Lerp(baseFinalPosition, _moveCamPos, _moveCamWeight)
                 : baseFinalPosition;
+            if (_sideOrbit && _moveCamWeight > 0.001f)
+            {
+                // 换侧插值后的弦可能比起终点更贴身，最终机位再检查一次。
+                finalPosition = ResolveCollision(anchor, finalPosition);
+                Vector3 arm = finalPosition - playerChest;
+                if (arm.sqrMagnitude < minDistance * minDistance)
+                    finalPosition = playerChest + (arm.sqrMagnitude > 1e-6f ? arm.normalized : -transform.forward) * minDistance;
+                finalPosition.y = Mathf.Max(finalPosition.y, MoveCameraSolver.MinFloorClearance);
+            }
             _appliedMoveOffset = finalPosition - baseFinalPosition;
 
             Vector3 finalLookAt = _moveCamWeight > 0.001f && _moveCamPosInitialized
@@ -491,7 +519,9 @@ namespace DSH.Presentation
             Quaternion rotation = Quaternion.LookRotation(lookDirection, Vector3.up);
 
             float shakeRoll = shake != null ? shake.RollDegrees : 0f;
-            rotation *= Quaternion.Euler(0f, 0f, _roll + shakeRoll);
+            float bankK = 1f - Mathf.Exp(-Mathf.Max(0f, dt) / 0.045f);
+            _moveCamRoll = Mathf.Lerp(_moveCamRoll, movePlan.RollDeg, bankK);
+            rotation *= Quaternion.Euler(0f, 0f, _roll + shakeRoll + _moveCamRoll * _moveCamWeight);
 
             transform.rotation = rotation;
             _appliedShake = shake != null ? rotation * shake.LocalOffset : Vector3.zero;

@@ -14,6 +14,7 @@
 """
 
 import math
+import sys
 import os
 import bpy
 import mathutils
@@ -70,22 +71,22 @@ def eval_fall_pose(arm_obj, phase_rad):
     # 角色世界轴：+X 前倾 / -X 后仰；+Y 向左倾 / -Y 向右倾；+Z 向左转 / -Z 向右转
     set_bone_world_rot(
         arm_obj, "Hips",
-        rx=-5.0 - 1.5 * s_core,
+        rx=-2.0 - 1.1 * s_core,
         ry=-3.0 + 1.0 * s_core,
-        rz=-10.0 + 1.2 * s_core,
+        rz=-8.0 + 1.2 * s_core,
     )
     hips_pb = arm_obj.pose.bones.get("Hips")
     if hips_pb is not None:
         hips_pb.location = mathutils.Vector((0.0, 0.0, 0.0))
 
     # 2. 脊柱与胸腔（Spine / Spine1 / Chest）：轻度后仰舒展并反向回正双肩朝向
-    set_bone_world_rot(arm_obj, "Spine",  rx=-2.0 - 0.8 * s_core, ry=1.0,  rz=2.5)
-    set_bone_world_rot(arm_obj, "Spine1", rx=-2.5 - 1.0 * s_core, ry=1.0,  rz=2.5)
-    set_bone_world_rot(arm_obj, "Chest",  rx=-2.5 - 1.2 * s_core, ry=1.0,  rz=2.5 - 0.8 * s_core)
+    set_bone_world_rot(arm_obj, "Spine",  rx=-1.0 - 0.5 * s_core, ry=1.0,  rz=2.5)
+    set_bone_world_rot(arm_obj, "Spine1", rx=-1.5 - 0.7 * s_core, ry=1.0,  rz=2.5)
+    set_bone_world_rot(arm_obj, "Chest",  rx=-1.5 - 0.9 * s_core, ry=1.0,  rz=2.5 - 0.8 * s_core)
 
     # 3. 颈与头（Neck / Head）：前收抵消胸腔后仰，视线稳盯前方略向下
-    set_bone_world_rot(arm_obj, "Neck", rx=5.5 + 1.2 * s_core, ry=0.0, rz=2.0)
-    set_bone_world_rot(arm_obj, "Head", rx=7.5 + 1.5 * s_core, ry=-1.5, rz=1.5)
+    set_bone_world_rot(arm_obj, "Neck", rx=3.5 + 1.2 * s_core, ry=0.0, rz=2.0)
+    set_bone_world_rot(arm_obj, "Head", rx=5.5 + 1.5 * s_core, ry=-1.5, rz=1.5)
 
     # 4. 左腿（曲膝抬起侧，视觉轻盈与弹性来源——明确拉开与右腿的高低剪影差）
     # UpLeg 沿 -Z：-X 向前抬腿（屈髋），-Y 向左外展
@@ -93,19 +94,19 @@ def eval_fall_pose(arm_obj, phase_rad):
     # Foot：+X 脚尖向下绷（跖屈）
     set_bone_world_rot(
         arm_obj, "LeftUpLeg",
-        rx=-44.0 - 3.5 * s_limb,
+        rx=-42.0 - 4.0 * s_limb,
         ry=-11.0 - 1.5 * s_limb,
         rz=-6.0,
     )
     set_bone_world_rot(
         arm_obj, "LeftLeg",
-        rx=76.0 + 5.0 * s_limb,
+        rx=66.0 + 5.0 * s_limb,
         ry=0.0,
         rz=0.0,
     )
     set_bone_world_rot(
         arm_obj, "LeftFoot",
-        rx=28.0 + 3.5 * s_tip,
+        rx=13.0 + 2.5 * s_tip,
         ry=0.0,
         rz=0.0,
     )
@@ -114,38 +115,38 @@ def eval_fall_pose(arm_obj, phase_rad):
     # UpLeg 沿 -Z：+X 向后微伸，+Y 向右微外展
     set_bone_world_rot(
         arm_obj, "RightUpLeg",
-        rx=10.0 + 2.0 * s_limb,
+        rx=5.0 + 2.0 * s_limb,
         ry=8.0 + 1.2 * s_limb,
         rz=4.0,
     )
     set_bone_world_rot(
         arm_obj, "RightLeg",
-        rx=20.0 + 2.5 * s_limb,
+        rx=17.0 + 2.5 * s_limb,
         ry=0.0,
         rz=0.0,
     )
     set_bone_world_rot(
         arm_obj, "RightFoot",
-        rx=22.0 + 3.0 * s_tip,
+        rx=10.0 + 2.0 * s_tip,
         ry=0.0,
         rz=0.0,
     )
 
     # 6. 左臂（前侧戒备/平衡：外展打开轮廓，半曲蓄势，背面剪影清晰可见）
-    # LeftArm T-Pose 沿 +X：+Y 向下垂（40° = 外展 50°），-Z 向前摆，+X 轻微内旋
+    # LeftArm T-Pose 沿 +X：+Y 向下垂（36° = 外展 54°），-Z 向前摆，+X 轻微内旋
     set_bone_world_rot(arm_obj, "LeftShoulder", rx=0.0, ry=-3.0 - 1.5 * s_core, rz=-5.0)
     set_bone_world_rot(
         arm_obj, "LeftArm",
         rx=12.0,
-        ry=40.0 - 5.0 * s_limb,
-        rz=-22.0 - 2.5 * s_limb,
+        ry=36.0 - 4.0 * s_limb,
+        rz=-14.0 - 2.5 * s_limb,
     )
     # LeftForeArm 沿 +X：-Z 向前内侧屈肘
     set_bone_world_rot(
         arm_obj, "LeftForeArm",
         rx=16.0,
         ry=-8.0,
-        rz=-46.0 - 3.5 * s_tip,
+        rz=-40.0 - 3.5 * s_tip,
     )
     # LeftHand：手腕受风压轻抬微舒展
     set_bone_world_rot(
@@ -161,8 +162,8 @@ def eval_fall_pose(arm_obj, phase_rad):
     set_bone_world_rot(
         arm_obj, "RightArm",
         rx=8.0,
-        ry=-36.0 + 5.5 * s_limb,
-        rz=-16.0 + 2.5 * s_limb,
+        ry=-36.0 + 4.5 * s_limb,
+        rz=-12.0 + 2.5 * s_limb,
     )
     # RightForeArm 沿 -X：+Z 向前内侧屈肘
     set_bone_world_rot(
@@ -186,8 +187,8 @@ def eval_fall_pose(arm_obj, phase_rad):
             bname = f"Cape_{side}_0{idx}"
             lag = phase_rad - 0.55 * idx
             wave = math.sin(lag)
-            lift = 10.0 + 2.0 * idx + 4.5 * wave
-            flare = sign * (-3.0 - 1.0 * idx + 2.0 * math.cos(lag))
+            lift = 8.0 - 0.8 * idx + 2.0 * wave
+            flare = sign * (-2.5 + 1.2 * math.cos(lag))
             set_bone_world_rot(arm_obj, bname, rx=lift, ry=flare, rz=0.0)
 
 
@@ -202,7 +203,9 @@ def keyframe_all_pose_bones(arm_obj, frame):
 def render_preview_views(arm_obj):
     os.makedirs(PREVIEW_DIR, exist_ok=True)
     scene = bpy.context.scene
-    scene.render.engine = 'BLENDER_EEVEE'
+    scene.render.engine = 'CYCLES'
+    scene.cycles.samples = 6
+    scene.cycles.use_denoising = False
     scene.render.resolution_x = 540
     scene.render.resolution_y = 680
     scene.render.resolution_percentage = 100
@@ -329,7 +332,7 @@ def reset_all_pose_bones(arm_obj):
 
 
 def main():
-    if os.path.exists(HIBIKI_BLEND):
+    if "--from-fbx" not in sys.argv and os.path.isfile(HIBIKI_BLEND) and os.path.getsize(HIBIKI_BLEND) > 1024:
         bpy.ops.wm.open_mainfile(filepath=HIBIKI_BLEND)
     else:
         bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -383,8 +386,13 @@ def main():
         keyframe_all_pose_bones(arm_obj, frame)
 
     # 先用带网格的 Hibiki 渲染多视角预览图
-    rendered = render_preview_views(arm_obj)
-    print("[DSH-FALL] Preview renders saved:", rendered)
+    if "--no-preview" not in sys.argv:
+        render_preview_views(arm_obj)
+    export_actions(arm_obj, tpose_action, OUT_FBX)
+
+
+def export_actions(arm_obj, tpose_action, output_path):
+    scene = bpy.context.scene
 
     # 移除所有非骨架对象（身体/披风/辅助球等），换上与 anim_common_locomotion.fbx 同构的蒙皮 _anim_carrier
     for o in list(bpy.data.objects):
@@ -404,9 +412,9 @@ def main():
     carrier.select_set(True)
     bpy.context.view_layer.objects.active = arm_obj
 
-    os.makedirs(os.path.dirname(OUT_FBX), exist_ok=True)
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
     bpy.ops.export_scene.fbx(
-        filepath=OUT_FBX,
+        filepath=output_path,
         use_selection=True,
         object_types={'ARMATURE', 'MESH'},
         apply_scale_options='FBX_SCALE_ALL',
@@ -421,7 +429,7 @@ def main():
         axis_forward='-Z',
         axis_up='Y',
     )
-    print(f"[DSH-FALL] Exported animation FBX: {OUT_FBX} ({LOOP_FRAMES} frames @ {FPS}fps)")
+    print(f"[DSH] Exported animation FBX: {output_path}")
 
 
 if __name__ == "__main__":

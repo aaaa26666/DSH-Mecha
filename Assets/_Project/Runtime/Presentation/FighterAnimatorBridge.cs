@@ -34,6 +34,12 @@ namespace DSH.Presentation
         public const string ClipHibikiN1 = "act_hibiki_n1";
         public const string ClipHibikiN2 = "act_hibiki_n2";
         public const string ClipHibikiN3 = "act_hibiki_n3";
+        public const string ClipHibikiS1 = "act_hibiki_s1";
+        public const string ClipHibikiS2 = "act_hibiki_s2";
+        public const string ClipHibikiS3 = "act_hibiki_s3";
+        public const string ClipHibikiS1Left = "act_hibiki_s1_l";
+        public const string ClipHibikiS2Left = "act_hibiki_s2_l";
+        public const string ClipHibikiS3Left = "act_hibiki_s3_l";
         public const string ClipHibikiIdle = "act_hibiki_idle";
         public const string ClipHibikiJumpStart = "act_hibiki_jump_start";
         public const string ClipHibikiJumpLoop = "act_hibiki_jump_loop";
@@ -51,7 +57,13 @@ namespace DSH.Presentation
         private MoveRuntime _lastMoveInstance;
         private bool _lastMoveInRush;
         private int _lastHurtTick = -1;
+        private const int LaunchFrames = 10;
+        private static readonly int JumpStartHash = Animator.StringToHash(ClipHibikiJumpStart);
+        private static readonly int JumpLoopHash = Animator.StringToHash(ClipHibikiJumpLoop);
+        private static readonly int FallHash = Animator.StringToHash(ClipFall);
         private int _lastJumpStateFrame = -1;
+        private bool _airRelaunch;
+        private bool _wasAirborne;
 
         private void Awake()
         {
@@ -66,6 +78,9 @@ namespace DSH.Presentation
         {
             fighterView = view;
             animator = targetAnimator;
+            _currentStateHash = 0;
+            _lastJumpStateFrame = -1;
+            _wasAirborne = false;
             if (animator != null) animator.applyRootMotion = false;
         }
 
@@ -85,6 +100,7 @@ namespace DSH.Presentation
 
             // 先完成状态切换（确保命中拉齐瞬间受击方立刻切入受击/倒地第 0 帧），再按 Hitstop 冻结顿帧
             string desiredClip = ResolveClipName(sim, out float blendSeconds, out bool forceRestart);
+            _wasAirborne = !sim.Grounded;
             int targetHash = Animator.StringToHash(desiredClip);
 
             if (forceRestart || targetHash != _currentStateHash)
@@ -141,11 +157,19 @@ namespace DSH.Presentation
                     if (IsHibikiAvatar() && HasAnimatorState(ClipHibikiJumpStart) && HasAnimatorState(ClipHibikiJumpLoop))
                     {
                         bool reJump = _lastJumpStateFrame >= 0 && sim.StateFrame < _lastJumpStateFrame;
+                        // 空中续跳直接接爬升，避免重播地面跨步与绷脚。
+                        if (_lastJumpStateFrame < 0 || reJump)
+                            _airRelaunch = reJump || _wasAirborne;
                         _lastJumpStateFrame = sim.StateFrame;
-                        if (sim.StateFrame < 10)
+                        if (_airRelaunch)
+                        {
+                            blendSeconds = 5 * MechMath.SecondsPerFrame;
+                            forceRestart = reJump;
+                            return ClipHibikiJumpLoop;
+                        }
+                        if (sim.StateFrame < LaunchFrames)
                         {
                             blendSeconds = 0.04f;
-                            if (reJump) forceRestart = true;
                             return ClipHibikiJumpStart;
                         }
                         blendSeconds = 0.05f;
@@ -155,10 +179,12 @@ namespace DSH.Presentation
                     return ClipJump;
 
                 case FighterState.Fall:
+                    if (_currentStateHash == JumpStartHash || _currentStateHash == JumpLoopHash)
+                        blendSeconds = 8 * MechMath.SecondsPerFrame;
                     return ClipFall;
 
                 case FighterState.Land:
-                    blendSeconds = 0.04f;
+                    blendSeconds = _currentStateHash == FallHash ? 4 * MechMath.SecondsPerFrame : 0.04f;
                     return ClipLand;
 
                 case FighterState.Guard:
@@ -214,6 +240,12 @@ namespace DSH.Presentation
                             case "hibiki_n1": return ClipHibikiN1;
                             case "hibiki_n2": return ClipHibikiN2;
                             case "hibiki_n3": return ClipHibikiN3;
+                            case "hibiki_s1":
+                                return (move.SideSign < 0 && HasAnimatorState(ClipHibikiS1Left)) ? ClipHibikiS1Left : ClipHibikiS1;
+                            case "hibiki_s2":
+                                return (move.SideSign < 0 && HasAnimatorState(ClipHibikiS2Left)) ? ClipHibikiS2Left : ClipHibikiS2;
+                            case "hibiki_s3":
+                                return (move.SideSign < 0 && HasAnimatorState(ClipHibikiS3Left)) ? ClipHibikiS3Left : ClipHibikiS3;
                         }
                     }
                     bool isMelee = move != null && move.Row.Type == MoveType.Melee;
