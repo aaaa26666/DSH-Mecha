@@ -31,6 +31,81 @@ namespace DSH.Tests.EditMode
 
         private static void Idle(FighterSim f) => f.Tick(TestMovesets.Idle(f.ElapsedFrames));
 
+        [Test]
+        public void JumpSteersImmediatelyAndDiagonalsRespectCruiseSpeed()
+        {
+            FighterSim f = NewFighter(out SimConfig cfg);
+            f.Tick(new InputFrame(0, InputButtons.Jump, InputButtons.Jump, InputButtons.None, 1, 1));
+            Assert.Greater(f.Position.X, 0f);
+            Assert.AreEqual(-f.Position.X, f.Position.Y, 1e-5f);
+            Assert.AreEqual(MechMath.PerFrame(cfg.AirSteerAcceleration), f.Velocity.Length, 1e-5f);
+            for (int i = 1; i < 15; i++) f.Tick(Dir(i, 1, 1));
+            Assert.AreEqual(FighterState.Jump, f.State);
+            Assert.AreEqual(cfg.AirSteerSpeed, f.Velocity.Length, 1e-4f);
+            Assert.AreEqual(cfg.MaxBoost - cfg.JumpCost, f.Boost.Current, 1e-4f);
+            Idle(f);
+            Assert.AreEqual(0f, f.AirSteerDirection.SqrLength);
+            Assert.AreEqual(cfg.AirSteerSpeed - MechMath.PerFrame(cfg.AirInertiaDeceleration),
+                f.Velocity.Length, 1e-4f);
+        }
+
+        [Test]
+        public void FallCanReverseWithoutChangingAltitudeOrLandingFrame()
+        {
+            FighterSim f = NewFighter(out _);
+            FighterSim baseline = NewFighter(out _);
+            f.Tick(Press(0, InputButtons.Jump));
+            baseline.Tick(Press(0, InputButtons.Jump));
+            bool reversed = false;
+            for (int i = 1; i < 90 && baseline.State != FighterState.Land; i++)
+            {
+                f.Tick(Dir(i, 0, (sbyte)(i < 9 ? 1 : -1)));
+                Idle(baseline);
+                Assert.AreEqual(baseline.State, f.State);
+                Assert.AreEqual(baseline.Height, f.Height);
+                Assert.AreEqual(baseline.VerticalSpeed, f.VerticalSpeed);
+                if (f.State == FighterState.Fall && f.Velocity.X < 0f) reversed = true;
+            }
+            Assert.IsTrue(reversed);
+            Assert.AreEqual(FighterState.Land, f.State);
+            Assert.AreEqual(0f, f.Velocity.SqrLength);
+            Assert.AreEqual(0f, f.AirSteerDirection.SqrLength);
+        }
+
+        [Test]
+        public void AirSteeringUsesLockAxisAndTurnsDuringDescent()
+        {
+            var world = new SimWorld(TestMovesets.Config());
+            var f = world.AddFighter(TestMovesets.Standard(), 2000, Vec2.Zero, 0f);
+            world.AddFighter(TestMovesets.Standard(), 2000, new Vec2(0f, 20f), 0f);
+            world.EnableLockOn();
+            world.Step(new[] { Press(0, InputButtons.Jump), InputFrame.Empty(0) });
+            for (int i = 1; i < 25; i++)
+                world.Step(new[] { InputFrame.Empty(i), InputFrame.Empty(i) });
+            Assert.AreEqual(FighterState.Fall, f.State);
+            world.Step(new[] { Dir(25, 1, 0), InputFrame.Empty(25) });
+            Assert.IsTrue(f.HasLockTarget);
+            Assert.AreEqual(1f, f.AirSteerDirection.X, 1e-4f);
+            Assert.Greater(f.Velocity.X, 0f);
+            Assert.AreEqual(0f, f.Velocity.Y, 1e-4f);
+        }
+
+        [Test]
+        public void AirSteeringBendsInheritedDashWithoutSustainingDashSpeed()
+        {
+            FighterSim f = NewFighter(out SimConfig cfg);
+            f.Tick(Press(0, InputButtons.Boost));
+            f.Tick(Press(1, InputButtons.Jump));
+            Assert.AreEqual(FighterState.Jump, f.State);
+            float inherited = f.Velocity.Length;
+            Assert.Greater(inherited, cfg.AirSteerSpeed);
+            f.Tick(Dir(2, 1, 0));
+            Assert.Greater(f.Velocity.X, 0f);
+            Assert.Less(f.Velocity.Y, 0f);
+            Assert.AreEqual(inherited - MechMath.PerFrame(cfg.AirInertiaDeceleration),
+                f.Velocity.Length, 1e-4f);
+        }
+
         // ---------------------------------------------------------------- BD
 
         [Test]

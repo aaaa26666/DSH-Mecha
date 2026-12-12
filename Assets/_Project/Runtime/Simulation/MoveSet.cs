@@ -52,6 +52,25 @@ namespace DSH.Simulation
             return false;
         }
 
+        /// <summary>
+        /// 按横向输入偏好选取格斗起手招式（CSV 行序优先）：
+        ///   - preferCurved = true（左/右横格输入）：优先取第一条带弧线绕枪（rush_curve_deg &gt; 0）的 Melee；
+        ///   - preferCurved = false（无横向输入 / N 格）：优先取第一条直线（rush_curve_deg == 0）的 Melee；
+        ///   - 若该角色未配置对应变体（如单格斗灰盒机体），回退至第一条 Melee。
+        /// </summary>
+        public bool TryGetFirstMelee(bool preferCurved, out MoveRow row)
+        {
+            for (int i = 0; i < _ordered.Count; i++)
+            {
+                if (_ordered[i].Type == MoveType.Melee && _ordered[i].HasRushCurve == preferCurved)
+                {
+                    row = _ordered[i];
+                    return true;
+                }
+            }
+            return TryGetFirst(MoveType.Melee, out row);
+        }
+
         public IReadOnlyList<MoveRow> Rows => _ordered;
     }
 }

@@ -107,6 +107,7 @@ namespace DSH.Simulation
         public readonly Vec3 LookAt;
         public readonly float YawOffsetDeg;
         public readonly float Distance;
+        public readonly float RollDeg;
         public readonly float FovDeltaDeg;
         public readonly float BlendInSeconds;
         public readonly float BlendOutSeconds;
@@ -124,7 +125,8 @@ namespace DSH.Simulation
             float distance,
             float fovDeltaDeg,
             float blendInSeconds,
-            float blendOutSeconds)
+            float blendOutSeconds,
+            float rollDeg = 0f)
         {
             Active = active;
             HasPoseOverride = hasPoseOverride;
@@ -133,6 +135,7 @@ namespace DSH.Simulation
             LookAt = lookAt;
             YawOffsetDeg = yawOffsetDeg;
             Distance = distance;
+            RollDeg = rollDeg;
             FovDeltaDeg = fovDeltaDeg;
             BlendInSeconds = blendInSeconds;
             BlendOutSeconds = blendOutSeconds;
@@ -239,6 +242,25 @@ namespace DSH.Simulation
                     impactDistance: 5.4f,
                     impactLookAtWeight: 0.55f,
                     impactFovDeltaDeg: 6.5f),
+
+                // 横格各段的命中构图。派生从前段结束机位起步，沿同一条锁定轴换侧。
+                ["hibiki_s1"] = new MoveCameraPreset(
+                    "hibiki_s1", MoveCameraTrigger.OnHit, true,
+                    yawOffsetDeg: 32f, yawEndOffsetDeg: 44f, pitchDeg: -3f, distance: 3.85f,
+                    lookAtWeight: 0.44f, lookHeightOffset: -0.16f, fovDeltaDeg: -2f,
+                    blendInSeconds: 0.045f, blendOutSeconds: 0.10f),
+                ["hibiki_s2"] = new MoveCameraPreset(
+                    "hibiki_s2", MoveCameraTrigger.OnChainedStartAndHit, true,
+                    yawOffsetDeg: -28f, yawEndOffsetDeg: -43f, pitchDeg: 3f, distance: 4.05f,
+                    lookAtWeight: 0.48f, lookHeightOffset: 0.08f, fovDeltaDeg: 2f,
+                    blendInSeconds: 0.04f, blendOutSeconds: 0.10f),
+                ["hibiki_s3"] = new MoveCameraPreset(
+                    "hibiki_s3", MoveCameraTrigger.OnChainedStartAndHit, true,
+                    yawOffsetDeg: -43f, yawEndOffsetDeg: 34f, pitchDeg: -4f, distance: 3.5f,
+                    lookAtWeight: 0.36f, lookHeightOffset: 0.10f, fovDeltaDeg: -5f,
+                    blendInSeconds: 0.034f, blendOutSeconds: 0.13f,
+                    impactYawOffsetDeg: 45f, impactPitchDeg: 16f, impactDistance: 6.1f,
+                    impactLookAtWeight: 0.55f, impactFovDeltaDeg: 9f),
             };
 
         public static bool TryGetPreset(string moveId, out MoveCameraPreset preset)
@@ -279,16 +301,22 @@ namespace DSH.Simulation
             MoveRuntime move = player.Move;
             if (move.HasLandedBlock) return MoveCameraPlan.Inactive;
 
-            // 格斗锁定突进期：使用克制的迫近运镜
+            if (move.SideSign != 0 && (move.Row.Id == "hibiki_s1" || move.Row.Id == "hibiki_s2" || move.Row.Id == "hibiki_s3"))
+                return SideKickPlan(player, playerFoot, playerFacing, targetFoot, chainedFromHit, cfg);
+
+            // 其余格斗仍使用通用突进镜头。
             if (move.InRush && move.Row.Type == MoveType.Melee)
             {
+                float rushYaw = (move.Row.HasRushCurve && move.SideSign != 0)
+                    ? move.SideSign * 12f
+                    : MeleeRushPreset.YawOffsetDeg;
                 return BuildPosePlan(
                     MeleeRushPreset,
                     MoveCameraStage.Rush,
                     playerFoot,
                     playerFacing,
                     targetFoot,
-                    MeleeRushPreset.YawOffsetDeg,
+                    rushYaw,
                     MeleeRushPreset.PitchDeg,
                     MeleeRushPreset.Distance,
                     MeleeRushPreset.LookAtWeight,
@@ -298,6 +326,9 @@ namespace DSH.Simulation
 
             if (!TryGetPreset(move.Row.Id, out MoveCameraPreset preset))
                 return MoveCameraPlan.Inactive;
+
+            // 横格连段根据起手绕枪方向（SideSign = -1 左 / +1 右）自动镜像水平运镜偏角
+            float yawMirror = move.SideSign < 0 ? -1f : 1f;
 
             switch (preset.Trigger)
             {
@@ -326,7 +357,7 @@ namespace DSH.Simulation
                     float t = move.Row.TotalFrames > 1
                         ? MechMath.Clamp((float)move.Frame / (move.Row.TotalFrames - 1), 0f, 1f)
                         : 0f;
-                    float yaw = MechMath.Lerp(preset.YawOffsetDeg, preset.YawEndOffsetDeg, t);
+                    float yaw = yawMirror * MechMath.Lerp(preset.YawOffsetDeg, preset.YawEndOffsetDeg, t);
                     return BuildPosePlan(
                         preset,
                         MoveCameraStage.Active,
@@ -346,7 +377,7 @@ namespace DSH.Simulation
                     if (!move.HasLandedHit) return MoveCameraPlan.Inactive;
                     float denom = MechMath.Max(1f, move.Row.TotalFrames - move.Row.Startup);
                     float t = MechMath.Clamp((float)(move.Frame - move.Row.Startup) / denom, 0f, 1f);
-                    float yaw = MechMath.Lerp(preset.YawOffsetDeg, preset.YawEndOffsetDeg, t);
+                    float yaw = yawMirror * MechMath.Lerp(preset.YawOffsetDeg, preset.YawEndOffsetDeg, t);
                     return BuildPosePlan(
                         preset,
                         MoveCameraStage.Active,
@@ -372,7 +403,7 @@ namespace DSH.Simulation
                             playerFoot,
                             playerFacing,
                             targetFoot,
-                            preset.ImpactYawOffsetDeg,
+                            yawMirror * preset.ImpactYawOffsetDeg,
                             preset.ImpactPitchDeg,
                             preset.ImpactDistance,
                             preset.ImpactLookAtWeight,
@@ -380,12 +411,12 @@ namespace DSH.Simulation
                             cfg);
                     }
 
-                    // 阶段一：从 N2 命中派生进来且尚在前摇/持续蓄力期 → 起手即切近景聚焦
+                    // 阶段一：从前段命中派生进来且尚在前摇/持续蓄力期 → 起手即切近景聚焦
                     if (chainedFromHit && move.Frame < move.Row.Startup + move.Row.Active)
                     {
                         float chargeLen = MechMath.Max(1f, move.Row.Startup);
                         float t = MechMath.Clamp((float)move.Frame / chargeLen, 0f, 1f);
-                        float yaw = MechMath.Lerp(preset.YawOffsetDeg, preset.YawEndOffsetDeg, t);
+                        float yaw = yawMirror * MechMath.Lerp(preset.YawOffsetDeg, preset.YawEndOffsetDeg, t);
                         return BuildPosePlan(
                             preset,
                             MoveCameraStage.Charge,
@@ -408,6 +439,81 @@ namespace DSH.Simulation
             }
         }
 
+        // 横格镜头以逻辑帧为时间轴。顿帧中 Move.Frame 停止，改用剩余顿帧推进冲击镜头。
+        private static float Ease(float t)
+        {
+            t = MechMath.Clamp(t, 0f, 1f);
+            return t * t * (3f - 2f * t);
+        }
+
+        private static MoveCameraPlan SideKickPlan(FighterSim player, Vec3 foot, float facing,
+            Vec3 target, bool chained, SimConfig cfg)
+        {
+            MoveRuntime move = player.Move;
+            MoveRow row = move.Row;
+            MoveCameraPreset preset = DefaultPresets[row.Id];
+            float side = move.SideSign;
+            MoveCameraPlan Shot(MoveCameraStage stage, float yaw, float pitch, float distance,
+                float weight, float height, float fov, float bank) =>
+                BuildPosePlan(preset, stage, foot, facing, target, side * yaw, pitch, distance,
+                    weight, fov, cfg, side * bank, height);
+
+            if (move.InRush)
+            {
+                // 扫向外侧，近身压低；按剩余距离收敛，短距离起手也不会跳机位。
+                float gap = Vec3.PlanarDistance(foot, target);
+                float t = Ease(1f - (gap - row.RushStop) / MechMath.Max(0.01f, row.RushRange - row.RushStop));
+                return Shot(MoveCameraStage.Rush, MechMath.Lerp(9f, 25f, t), MechMath.Lerp(14f, 5f, t),
+                    MechMath.Lerp(5.4f, 4.55f, t), 0.40f, 0f, 6f, MechMath.Lerp(2f, 5f, t));
+            }
+
+            bool first = row.Id == "hibiki_s1";
+            bool second = row.Id == "hibiki_s2";
+            if (!move.HasLandedHit)
+            {
+                // 仅延续已有突进或命中派生；贴身无突进空挥保持锁定构图。
+                if ((first ? move.RushTraveled <= 0f : !chained) || move.Frame > row.HitboxTo)
+                    return MoveCameraPlan.Inactive;
+                float t = Ease(move.Frame / MechMath.Max(1f, row.Startup));
+                if (first)
+                    return Shot(MoveCameraStage.Rush, MechMath.Lerp(25f, preset.YawOffsetDeg, t),
+                        MechMath.Lerp(5f, preset.PitchDeg, t), MechMath.Lerp(4.55f, preset.Distance, t),
+                        MechMath.Lerp(0.40f, preset.LookAtWeight, t), preset.LookHeightOffset * t,
+                        MechMath.Lerp(6f, preset.FovDeltaDeg, t), MechMath.Lerp(5f, 3f, t));
+
+                MoveCameraPreset prev = DefaultPresets[second ? "hibiki_s1" : "hibiki_s2"];
+                float arc = 4f * t * (1f - t);
+                return Shot(MoveCameraStage.Charge,
+                    MechMath.Lerp(prev.YawEndOffsetDeg, second ? preset.YawOffsetDeg : preset.YawEndOffsetDeg, t),
+                    MechMath.Lerp(second ? 1f : 12f, preset.PitchDeg, t) + arc * (second ? 7f : 4f),
+                    MechMath.Lerp(prev.Distance, preset.Distance, t) + arc * 0.32f,
+                    MechMath.Lerp(prev.LookAtWeight, preset.LookAtWeight, t),
+                    MechMath.Lerp(prev.LookHeightOffset, preset.LookHeightOffset, t) - (second ? 0f : arc * 0.12f),
+                    MechMath.Lerp(prev.FovDeltaDeg, preset.FovDeltaDeg, t),
+                    MechMath.Lerp(second ? 1f : -1f, second ? -5f : 5f, t));
+            }
+
+            float hit = Ease(1f - player.HitstopFrames / MechMath.Max(1f, row.Hitstop));
+            if (first || second)
+            {
+                float t = 0.6f * hit + 0.4f * Ease((move.Frame - row.Startup) /
+                    MechMath.Max(1f, row.CancelFrom - row.Startup));
+                return Shot(MoveCameraStage.Active, MechMath.Lerp(preset.YawOffsetDeg, preset.YawEndOffsetDeg, t),
+                    MechMath.Lerp(preset.PitchDeg, second ? 12f : 1f, t), preset.Distance,
+                    preset.LookAtWeight, preset.LookHeightOffset, preset.FovDeltaDeg,
+                    MechMath.Lerp(second ? -5f : 3f, second ? -1f : 1f, t));
+            }
+
+            // 旋风脚在顿帧内拉开，随后沿击飞方向留白，回收倾角和视野脉冲。
+            float settle = Ease((move.Frame - row.Startup) / 18f);
+            return Shot(MoveCameraStage.Impact,
+                MechMath.Lerp(preset.YawEndOffsetDeg, preset.ImpactYawOffsetDeg, hit) - 22f * settle,
+                MechMath.Lerp(preset.PitchDeg, preset.ImpactPitchDeg, hit) - 5f * settle,
+                MechMath.Lerp(preset.Distance, preset.ImpactDistance, hit) - 0.6f * settle,
+                MechMath.Lerp(preset.LookAtWeight, preset.ImpactLookAtWeight, hit), preset.LookHeightOffset,
+                preset.ImpactFovDeltaDeg * (1f - settle), MechMath.Lerp(5f, -3f, hit) * (1f - settle));
+        }
+
         private static MoveCameraPlan BuildPosePlan(
             MoveCameraPreset preset,
             MoveCameraStage stage,
@@ -419,7 +525,9 @@ namespace DSH.Simulation
             float distance,
             float lookAtWeight,
             float fovDeltaDeg,
-            SimConfig cfg)
+            SimConfig cfg,
+            float rollDeg = 0f,
+            float? lookHeight = null)
         {
             float clampedYaw = MechMath.Clamp(yawOffsetDeg, -MaxRestrainedYawDeg, MaxRestrainedYawDeg);
             float clampedDist = MechMath.Max(distance, HardMinDistance);
@@ -443,7 +551,7 @@ namespace DSH.Simulation
             Vec3 playerChest = playerFoot + up * cfg.ChestHeight;
             Vec3 targetChest = targetFoot + up * cfg.ChestHeight;
             Vec3 lookAt = Vec3.Lerp(playerChest, targetChest, MechMath.Clamp(lookAtWeight, 0f, 1f))
-                          + up * preset.LookHeightOffset;
+                          + up * (lookHeight ?? preset.LookHeightOffset);
 
             Vec3 position = playerChest
                             + Vec3.FromPlanar(armDir, 0f) * horiz
@@ -463,7 +571,8 @@ namespace DSH.Simulation
                 distance: clampedDist,
                 fovDeltaDeg: fovDeltaDeg,
                 blendInSeconds: preset.BlendInSeconds,
-                blendOutSeconds: preset.BlendOutSeconds);
+                blendOutSeconds: preset.BlendOutSeconds,
+                rollDeg: rollDeg);
         }
     }
 }

@@ -102,6 +102,12 @@ namespace DSH.Simulation
         public float Height { get; private set; }
         public float Facing { get; private set; }
         public Vec2 Velocity { get; private set; }
+
+        /// <summary>当前自由升降的摇杆世界方向。表现层据此转身，锁定瞄准轴独立。</summary>
+        public Vec2 AirSteerDirection =>
+            (State == FighterState.Jump || State == FighterState.Fall) && _prevStick.SqrLength > 0f
+                ? WorldDirection(_prevStick) : Vec2.Zero;
+
         public float VerticalSpeed { get; private set; }
         public FighterState State { get; private set; } = FighterState.Idle;
         public int StateFrame { get; private set; }
@@ -110,6 +116,11 @@ namespace DSH.Simulation
         public int Blocks { get; internal set; }
         public int ConsecutiveDodges { get; internal set; }
         public int HitToBoostCancels { get; private set; }
+        private bool _rainbow;
+        private bool _queuedMelee;
+        private Vec2 _queuedStick;
+        public bool IsRainbowStep => State == FighterState.Step && _rainbow;
+        public int RainbowCount { get; private set; }
         public int HitToStepCancels { get; private set; }
 
         public int HitstopFrames { get; private set; }
@@ -256,6 +267,15 @@ namespace DSH.Simulation
 
         private void BufferInput(InputFrame input)
         {
+            if (State == FighterState.Attack && Move != null)
+            {
+                Move.ReadRainbowInput(input.MoveVector, _cfg.DoubleTapWindowFrames);
+                if (Move.RainbowInput.SqrLength > 0f && (input.Pressed & InputButtons.Melee) != 0)
+                {
+                    Move.FollowRainbow = true;
+                    Move.FollowStick = input.MoveVector;
+                }
+            }
             _newDirection = input.HasDirection &&
                             (input.MoveX != ToAxis(_prevStick.X) || input.MoveY != ToAxis(_prevStick.Y));
 
@@ -330,8 +350,8 @@ namespace DSH.Simulation
             }
 
             // 仅允许被 BD、Step 或武装（射击 / 格斗）主动取消
-            if (intent.PressedAny(InputButtons.Melee) && TryBeginMove(MoveType.Melee, null)) return;
-            if (intent.PressedAny(InputButtons.Shoot) && TryBeginMove(MoveType.Ranged, null)) return;
+            if (intent.PressedAny(InputButtons.Melee) && TryBeginMove(MoveType.Melee, null, intent.Stick)) return;
+            if (intent.PressedAny(InputButtons.Shoot) && TryBeginMove(MoveType.Ranged, null, intent.Stick)) return;
             if (intent.PressedAny(InputButtons.Boost) && TryBeginBoostDash(intent.Stick)) return;
             if (_newDirection && intent.HasDirection && RegisterTapAndCheckDouble(intent.Stick))
             {
@@ -417,27 +437,47 @@ namespace DSH.Simulation
 
             // 空中蹬踏：**只要有气槽**，Jump / Fall 任意时刻按跳都能再抬一次（`PROCESS.md` §10 v2.5）。
             // 排在攻击起手之后，优先级与地面 `TryStartAction` 一致：同帧按攻击 + 跳，打招。
-            if ((State == FighterState.Jump || State == FighterState.Fall) &&
-                intent.PressedAny(InputButtons.Jump) && TryAirJump())
+            if (intent.PressedAny(InputButtons.Jump) && TryAirJump())
+            {
+                if (intent.HasDirection) UpdateAirSteering();
                 return;
+            }
 
             if (State == FighterState.Jump && !(VerticalSpeed > 0f))
                 State = FighterState.Fall;
 
-            // 空中水平惯性衰减：BD 取消成跳时带过来的横向速度逐帧递减（见 `DampAirInertia`）
-            if (State == FighterState.Jump || State == FighterState.Fall) DampAirInertia();
+            UpdateAirSteering();
         }
 
-        /// <summary>
-        /// 空中水平惯性衰减。
-        ///
-        /// 为什么必须有这一步：BD 取消成跳之后，Jump 态里没有任何代码改 `Velocity`，
-        /// 于是那 22 m/s 会一直带着走 —— 表现是"空中滑翔机"，等价于把一次 BD 变成了无限位移。
-        /// 反过来，直接清零也不行：那是"原地拔高"，BD 的冲量白给了。
-        ///
-        /// 所以取中间：**速度留着，按 `AirInertiaDeceleration` 线性衰减到 0**。
-        /// 22 m/s ÷ 20 m/s² ≈ 1.1 秒滑完 —— 这就是"BD→跳"那一段飞出去的手感来源。
-        /// </summary>
+        private void UpdateAirSteering()
+        {
+            Vec2 direction = AirSteerDirection;
+            if (direction.SqrLength == 0f)
+            {
+                DampAirInertia();
+                return;
+            }
+
+            // BD 继承的超速先自然衰减，转弯半径随速度增大。摇杆不能把冲量续满。
+            float speed = Velocity.Length;
+            float acceleration = MechMath.PerFrame(_cfg.AirSteerAcceleration);
+            if (speed > _cfg.AirSteerSpeed + SimConfig.Epsilon)
+            {
+                float heading = MechMath.TurnTowards(
+                    MechMath.Atan2(Velocity.Y, Velocity.X),
+                    MechMath.Atan2(direction.Y, direction.X), acceleration / speed);
+                float coast = speed - MechMath.PerFrame(_cfg.AirInertiaDeceleration);
+                SetVelocity(Vec2.FromAngle(heading) * MechMath.Max(coast, _cfg.AirSteerSpeed));
+                return;
+            }
+
+            Vec2 target = direction * _cfg.AirSteerSpeed;
+            Vec2 delta = target - Velocity;
+            float distance = delta.Length;
+            SetVelocity(distance <= acceleration ? target : Velocity + delta * (acceleration / distance));
+        }
+
+        /// <summary>松开方向、射击滑行和格挡反冲共用的惯性衰减。</summary>
         private void DampAirInertia()
         {
             float speed = Velocity.Length;
@@ -581,10 +621,10 @@ namespace DSH.Simulation
             }
 
             if (intent.PressedAny(InputButtons.Shoot) && Allowed(from, CancelTag.Shoot) &&
-                TryBeginMove(MoveType.Ranged, null)) return true;
+                TryBeginMove(MoveType.Ranged, null, intent.Stick)) return true;
 
             if (intent.PressedAny(InputButtons.Melee) && Allowed(from, CancelTag.Melee) &&
-                TryBeginMove(MoveType.Melee, null)) return true;
+                TryBeginMove(MoveType.Melee, null, intent.Stick)) return true;
 
             if (intent.PressedAny(InputButtons.Jump) && Allowed(from, CancelTag.Jump))
             {
@@ -658,7 +698,21 @@ namespace DSH.Simulation
         /// </summary>
         private void TickStep(Intent intent)
         {
-            Invulnerable = StateFrame < _cfg.StepInvulnerableFrames;
+            Invulnerable = !_rainbow && StateFrame < _cfg.StepInvulnerableFrames;
+            if (_rainbow)
+            {
+                if (intent.PressedAny(InputButtons.Melee))
+                {
+                    _queuedMelee = true;
+                    _queuedStick = intent.Stick;
+                }
+                if (_queuedMelee && StateFrame >= _cfg.RainbowMeleeOpenFrame &&
+                    !intent.PressedAny(InputButtons.Boost))
+                {
+                    _queuedMelee = false;
+                    if (TryBeginMove(MoveType.Melee, null, _queuedStick)) return;
+                }
+            }
 
             int moving = _cfg.StepFrames;
             int total = moving + _cfg.GroundStepRecoveryFrames;
@@ -693,21 +747,36 @@ namespace DSH.Simulation
                 return;
             }
 
+            // 单独识别虹取消，避免提前放开 BD、常规派生或空挥收招。
+            if (Move.RainbowInput.SqrLength > 0f)
+            {
+                MoveRuntime source = Move;
+                Vec2 direction = source.RainbowInput;
+                source.RainbowInput = Vec2.Zero;
+                if (source.AllowsRainbow && !intent.PressedAny(InputButtons.Boost) &&
+                    TryBeginStep(direction, rainbow: true))
+                {
+                    if (source.LandedHit) HitToStepCancels++;
+                    _queuedMelee = source.FollowRainbow;
+                    _queuedStick = source.FollowStick;
+                    _buffer.Clear();
+                    Move = null;
+                    return;
+                }
+                source.FollowRainbow = false;
+            }
+
             // 格斗锁定高速突进子阶段：突进中允许主动 BD / Step 取消脱离；
             // 一旦进入近身触发圈（rush_stop）或跑满最大突进距离（rush_range），立刻刹车切入 1 段出招第 0 帧。
             if (Move.InRush)
             {
                 if (intent.PressedAny(InputButtons.Boost) && TryBeginBoostDash(intent.Stick)) return;
-                if (_newDirection && intent.HasDirection && RegisterTapAndCheckDouble(intent.Stick))
-                {
-                    if (TryBeginStep(intent.Stick)) return;
-                }
-
+                Vec3 rushTarget = Move.TrackingCut ? Move.CutFoot : _lockTargetFoot;
                 bool reachedStop = !_hasLockTargetPos || Move.RushTraveled >= Move.Row.RushRange - SimConfig.Epsilon;
                 bool stoppedNearTarget = false;
                 if (!reachedStop)
                 {
-                    Vec3 toTarget = _lockTargetFoot - Vec3.FromPlanar(Position, Height);
+                    Vec3 toTarget = rushTarget - Vec3.FromPlanar(Position, Height);
                     if (toTarget.Length <= Move.Row.RushStop)
                     {
                         reachedStop = true;
@@ -722,14 +791,15 @@ namespace DSH.Simulation
                     if (stoppedNearTarget && _hasLockTargetPos)
                     {
                         // 突进贴近目标、切入近战出招动画第 0 帧前先把自身高度向目标拉齐，避免悬在对方头顶出拳
-                        Height = MechMath.Clamp(_lockTargetFoot.Z, 0f, _cfg.CeilingHeight);
+                        Height = MechMath.Clamp(rushTarget.Z, 0f, _cfg.CeilingHeight);
                     }
-                    if (Move.Row.LockTurn && _hasLockTarget) Facing = _lockFacing;
+                    if (Move.Row.LockTurn && _hasLockTarget)
+                        Facing = Move.TrackingCut ? MechMath.Atan2(rushTarget.Y - Position.Y, rushTarget.X - Position.X) : _lockFacing;
                     Move.EndRush();
                     return;
                 }
 
-                UpdateMeleeRushVelocity(Move.Row);
+                UpdateMeleeRushVelocity(Move);
                 Move.AdvanceRush(MechMath.PerFrame(Move.Row.RushSpeed));
                 return;
             }
@@ -756,19 +826,55 @@ namespace DSH.Simulation
             }
         }
 
-        private void UpdateMeleeRushVelocity(MoveRow row)
+        private void UpdateMeleeRushVelocity(MoveRuntime attack)
         {
-            if (row.LockTurn && _hasLockTarget) Facing = _lockFacing;
-            Vec3 delta = _lockTargetFoot - Vec3.FromPlanar(Position, Height);
+            MoveRow row = attack.Row;
+            int sideSign = attack.SideSign;
+            Vec3 delta = (attack.TrackingCut ? attack.CutFoot : _lockTargetFoot) - Vec3.FromPlanar(Position, Height);
             float dist = delta.Length;
             if (dist <= 1e-4f)
             {
+                if (row.LockTurn && _hasLockTarget) Facing = _lockFacing;
                 SetVelocity(Vec2.Zero);
                 VerticalSpeed = 0f;
                 return;
             }
+
             Vec3 dir = delta / dist;
-            SetVelocity(dir.Planar * row.RushSpeed);
+            Vec2 planarVelocityDir = dir.Planar;
+            float planarLen = planarVelocityDir.Length;
+
+            if (row.HasRushCurve && sideSign != 0 && row.RushRange > SimConfig.Epsilon && planarLen > 1e-4f)
+            {
+                float progress = MechMath.Clamp(attack.RushTraveled / row.RushRange, 0f, 1f);
+                float planarDist = delta.Planar.Length;
+                // 前中段保持饱满的新月侧切圆弧以绕开正面弹道，临近刹停圈（rush_stop + 1.4m 内）平滑回正切入目标怀里
+                float nearFactor = MechMath.Clamp((planarDist - row.RushStop) / MechMath.Max(SimConfig.Epsilon, _cfg.MeleeCurveBlendDistance), 0f, 1f);
+                // 坐标系约定：+angle 为向左旋转（见 BoostDash.cs），因此左绕（sideSign = -1）取正角，右绕（sideSign = +1）取负角
+                float curveDeg = -sideSign * row.RushCurveDeg * (1f - progress) * nearFactor;
+                float curveRad = MechMath.DegreesToRadians(curveDeg);
+                // 前段逐步从起手朝向转入追踪，避免实时锁定过早抵消侧切。近身直接追踪。
+                float tracking = MechMath.Clamp(progress * _cfg.MeleeCurveTrackingRate, 0f, 1f);
+                float bearing = MechMath.Atan2(delta.Y, delta.X);
+                float lead = MechMath.NormalizeAngle(attack.RushStartFacing - bearing);
+                Vec2 unitPlanar = Vec2.FromAngle(bearing + lead * (1f - tracking) * nearFactor);
+                float c = MechMath.Cos(curveRad);
+                float s = MechMath.Sin(curveRad);
+                Vec2 rotatedUnit = new Vec2(
+                    unitPlanar.X * c - unitPlanar.Y * s,
+                    unitPlanar.X * s + unitPlanar.Y * c);
+                planarVelocityDir = rotatedUnit * planarLen;
+                if (row.LockTurn)
+                {
+                    Facing = MechMath.Atan2(rotatedUnit.Y, rotatedUnit.X);
+                }
+            }
+            else if (row.LockTurn && _hasLockTarget)
+            {
+                Facing = attack.TrackingCut ? MechMath.Atan2(delta.Y, delta.X) : _lockFacing;
+            }
+
+            SetVelocity(planarVelocityDir * row.RushSpeed);
             VerticalSpeed = dir.Z * row.RushSpeed;
         }
 
@@ -780,7 +886,7 @@ namespace DSH.Simulation
             if (intent.PressedAny(InputButtons.Jump) && Move.CanCancelTo(CancelKind.Jump) && TryBeginJump())
                 return true;
 
-            if (_newDirection && intent.HasDirection && Move.CanCancelTo(CancelKind.Step))
+            if (Move.Row.Type != MoveType.Melee && _newDirection && intent.HasDirection && Move.CanCancelTo(CancelKind.Step))
             {
                 if (RegisterTapAndCheckDouble(intent.Stick)) return TryBeginStep(intent.Stick);
             }
@@ -790,9 +896,9 @@ namespace DSH.Simulation
                 if (TryBeginGuard()) return true;
             }
 
-            // 招式取消到招式：cancel_to 里点名了目标招式 id
-            if (intent.PressedAny(InputButtons.Melee) && TryBeginMove(MoveType.Melee, Move)) return true;
-            if (intent.PressedAny(InputButtons.Shoot) && TryBeginMove(MoveType.Ranged, Move)) return true;
+            // 招式取消到招式：cancel_to 里点名了目标招式 id（或类别标签 melee / special）
+            if (intent.PressedAny(InputButtons.Melee) && TryBeginMove(MoveType.Melee, Move, intent.Stick)) return true;
+            if (intent.PressedAny(InputButtons.Shoot) && TryBeginMove(MoveType.Ranged, Move, intent.Stick)) return true;
 
             return false;
         }
@@ -861,8 +967,8 @@ namespace DSH.Simulation
                 return true;
             }
 
-            if (intent.PressedAny(InputButtons.Melee) && TryBeginMove(MoveType.Melee, null)) return true;
-            if (intent.PressedAny(InputButtons.Shoot) && TryBeginMove(MoveType.Ranged, null)) return true;
+            if (intent.PressedAny(InputButtons.Melee) && TryBeginMove(MoveType.Melee, null, intent.Stick)) return true;
+            if (intent.PressedAny(InputButtons.Shoot) && TryBeginMove(MoveType.Ranged, null, intent.Stick)) return true;
 
             if (intent.PressedAny(InputButtons.Jump) && TryBeginJump()) return true;
 
@@ -882,23 +988,52 @@ namespace DSH.Simulation
             return false;
         }
 
-        private bool TryBeginMove(MoveType type, MoveRuntime cancelSource)
+        private static int ResolveMeleeSideSign(Vec2 stick)
         {
+            sbyte ax = ToAxis(stick.X);
+            return ax < 0 ? -1 : (ax > 0 ? 1 : 0);
+        }
+
+        private bool TryBeginMove(MoveType type, MoveRuntime cancelSource, Vec2 stick = default)
+        {
+            int stickSide = type == MoveType.Melee ? ResolveMeleeSideSign(stick) : 0;
+            bool preferCurved = stickSide != 0;
+
             MoveRow row = default;
             bool found = false;
             if (cancelSource != null)
             {
-                // 招式取消/连段派生：按 CSV 顺序查找第一条符合类型且被当前招式 cancel_to 授权的目标招式
                 IReadOnlyList<MoveRow> rows = _moves.Rows;
-                for (int i = 0; i < rows.Count; i++)
+                if (type == MoveType.Melee)
                 {
-                    if (rows[i].Type == type && cancelSource.CanCancelToMove(rows[i]))
+                    // 优先按当前横向输入匹配（支持主射 cancel_to="melee" 时推左/右直出横格、不推直出 N 格）
+                    for (int i = 0; i < rows.Count; i++)
                     {
-                        row = rows[i];
-                        found = true;
-                        break;
+                        if (rows[i].Type == type && rows[i].HasRushCurve == preferCurved && cancelSource.CanCancelToMove(rows[i]))
+                        {
+                            row = rows[i];
+                            found = true;
+                            break;
+                        }
                     }
                 }
+                if (!found)
+                {
+                    // 回退按 CSV 顺序查找第一条被当前招式 cancel_to 授权的目标招式（如 S1→S2 / N1→N2 具体 id 派生）
+                    for (int i = 0; i < rows.Count; i++)
+                    {
+                        if (rows[i].Type == type && cancelSource.CanCancelToMove(rows[i]))
+                        {
+                            row = rows[i];
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            else if (type == MoveType.Melee)
+            {
+                found = _moves.TryGetFirstMelee(preferCurved, out row);
             }
             else
             {
@@ -907,18 +1042,30 @@ namespace DSH.Simulation
             if (!found) return false;
             if (!CanUse(row)) return false;
 
+            int moveSideSign = 0;
+            if (row.HasRushCurve)
+            {
+                moveSideSign = stickSide != 0 ? stickSide : 1;
+            }
+            else if (cancelSource != null && cancelSource.Row.Type == MoveType.Melee)
+            {
+                moveSideSign = cancelSource.SideSign;
+            }
+
             ConsumeMove(row);
 
             bool startRush = row.HasMeleeRush && _hasLockTargetPos &&
                 (_lockTargetFoot - Vec3.FromPlanar(Position, Height)).Length > row.RushStop;
 
-            Move = new MoveRuntime(row, startInRush: startRush);
+            Move = new MoveRuntime(row, startInRush: startRush, sideSign: moveSideSign,
+                rushStartFacing: _lockFacing);
+            Move.ReadRainbowInput(stick, _cfg.DoubleTapWindowFrames);
             State = FighterState.Attack;
             StateFrame = 0;
 
             if (startRush)
             {
-                UpdateMeleeRushVelocity(row);
+                UpdateMeleeRushVelocity(Move);
                 Move.AdvanceRush(MechMath.PerFrame(row.RushSpeed));
             }
             else if (!Grounded && type == MoveType.Ranged && !row.AirStop)
@@ -933,10 +1080,9 @@ namespace DSH.Simulation
                 if (!Grounded && (row.AirStop || type == MoveType.Melee)) VerticalSpeed = 0f;
             }
 
-            // `lock_turn = 1`：起手瞬间把机体对向锁定目标（本家的"起手追尾"）。
-            // 只有这一处允许**瞬转** —— 慢慢收的话起手那一刀会打向空气。
-            // 没有锁定目标时该列静默失效（阶段 2 开局灰盒一直是"有目标"，但单测里常没有）。
-            if (row.LockTurn && _hasLockTarget) Facing = _lockFacing;
+            // `lock_turn = 1`：无突进（或直线突进）起手瞬间把机体对向锁定目标；
+            // 弧线绕枪突进期由 UpdateMeleeRushVelocity 让机体沿弧线切线疾驰，刹停瞬间再拧身正对目标。
+            if (!startRush && row.LockTurn && _hasLockTarget) Facing = _lockFacing;
 
             return true;
         }
@@ -1071,7 +1217,7 @@ namespace DSH.Simulation
             BoostDashQuantizer.IsBackward(_dashDir) ? _cfg.BackBoostSpeedScale : 1f;
 
         /// <summary>Step：地面不花气只花硬直（S5.2），空中按 StepCost。</summary>
-        private bool TryBeginStep(Vec2 stick)
+        private bool TryBeginStep(Vec2 stick, bool rainbow = false)
         {
             if (stick.SqrLength == 0f) return false;
 
@@ -1081,7 +1227,11 @@ namespace DSH.Simulation
                 return false;
 
             bool grounded = Grounded;
-            if (!grounded && !Boost.TrySpend(Boost.StepCost)) return false;
+            if ((rainbow || !grounded) && !Boost.TrySpend(Boost.StepCost)) return false;
+
+            _rainbow = rainbow;
+            _queuedMelee = false;
+            if (rainbow) RainbowCount++;
 
             _hasLastTap = false; // 双击成立后清掉，避免三连点变两次 Step
 
@@ -1090,7 +1240,7 @@ namespace DSH.Simulation
             else FaceForMovement(stick, _cfg.BoostTurnDegreesPerFrame);
             State = FighterState.Step;
             StateFrame = 0;
-            Invulnerable = true;
+            Invulnerable = !rainbow;
             VerticalSpeed = 0f; // 空中 Step 立刻止住原升降速度，转为纯水平闪避与硬直滞空
             SetVelocity(WorldDirection(stick) * _cfg.StepSpeed);
             return true;
@@ -1114,6 +1264,7 @@ namespace DSH.Simulation
             State = FighterState.Jump;
             StateFrame = 0;
             SetVelocity(Vec2.Zero);
+            UpdateAirSteering();
             return true;
         }
 
@@ -1542,6 +1693,17 @@ namespace DSH.Simulation
             h = SimHash.Mix(h, ConsecutiveDodges);
             h = SimHash.Mix(h, HitToBoostCancels);
             h = SimHash.Mix(h, HitToStepCancels);
+            h = SimHash.Mix(h, RainbowCount);
+            h = SimHash.Mix(h, IsRainbowStep ? 1 : 0);
+            if (IsRainbowStep)
+            {
+                h = SimHash.Mix(h, _queuedMelee ? 1 : 0);
+                if (_queuedMelee)
+                {
+                    h = SimHash.MixFloat(h, _queuedStick.X);
+                    h = SimHash.MixFloat(h, _queuedStick.Y);
+                }
+            }
             if (Move != null) h = Move.HashContacts(h);
             h = SimHash.Mix(h, Move == null ? -1 : Move.Frame);
 

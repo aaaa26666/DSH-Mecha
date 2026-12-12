@@ -89,6 +89,15 @@ namespace DSH.Simulation
                 _frozen[i] = fighter.HitstopFrames > 0;
                 fighter.Tick(frame);
             }
+            // 全员输入已结算，再切断本帧起步前指向闪避者的追踪。
+            for (int i = 0; i < _fighters.Count; i++)
+            {
+                FighterSim source = _fighters[i];
+                if (source.State != FighterState.Attack || source.Move == null) continue;
+                int target = LockOf(i)?.TargetIndex ?? -1;
+                if (target >= 0 && _fighters[target].State == FighterState.Step && _fighters[target].StateFrame == 1)
+                    source.Move.CutTracking(_previousFeet[target]);
+            }
             _projectileEvents.Clear();
             SeparateOverlaps();
             TrackIncomingShots();
@@ -247,6 +256,7 @@ namespace DSH.Simulation
                 int targetIndex = LockOf(i)?.HasTarget == true ? LockOf(i).TargetIndex : -1;
 
                 var proj = new ProjectileSim(++_nextProjectileId, i, source.Team, targetIndex, row, origin, aimAxis, row.HitboxReach);
+                if (move.TrackingCut) proj.CutHoming();
                 _projectiles.Add(proj);
                 _projectileEvents.Add(new ProjectileEvent(
                     ProjectileEventKind.Spawned, proj.Id, i, targetIndex, row.Id, origin, aimAxis, row.HitboxRadius));
@@ -267,7 +277,7 @@ namespace DSH.Simulation
                     proj.TargetIndex >= 0 && proj.TargetIndex < _fighters.Count)
                 {
                     FighterSim tgt = _fighters[proj.TargetIndex];
-                    if (!tgt.Alive || tgt.State == FighterState.Step)
+                    if (!tgt.Alive || (tgt.State == FighterState.Step && tgt.StateFrame == 1))
                     {
                         proj.CutHoming();
                     }
@@ -416,8 +426,8 @@ namespace DSH.Simulation
         }
 
         /// <summary>
-        /// 判定射线方向：带 lock_turn 的锁定招式（远程与近战）均走 3D 指向目标胸口的俯仰轴，
-        /// 解决空中主射或空中俯冲主格在 rush_stop 刹车后因纯水平射线从地面目标头顶挥空的问题；无锁仍走水平轴。
+        /// 判定射线方向：带 lock_turn 的锁定招式水平沿机体当前朝向（起手或突进刹停时已执行起手追尾），
+        /// 垂直俯仰角 3D 指向锁定目标胸口（解决空中主射或空中俯冲格斗从地面目标头顶挥空，同时保留前摇期被横向绕枪的空间）。
         /// </summary>
         private Vec3 AimAxisFor(int attackerIndex, FighterSim source, MoveRow row, Vec2 forward)
         {
@@ -429,9 +439,14 @@ namespace DSH.Simulation
                     FighterSim locked = _fighters[lk.TargetIndex];
                     if (locked.Alive)
                     {
-                        Vec3 toChest = Vec3.FromPlanar(locked.Position - source.Position,
-                            locked.Height + _cfg.ChestHeight - (source.Height + row.HitboxHeight));
-                        if (toChest.SqrLength > 1e-6f) return toChest.Normalized;
+                        Vec3 foot = source.Move.TrackingCut ? source.Move.CutFoot : Vec3.FromPlanar(locked.Position, locked.Height);
+                        float planarDist = (foot.Planar - source.Position).Length;
+                        float dz = foot.Z + _cfg.ChestHeight - (source.Height + row.HitboxHeight);
+                        if (planarDist > 1e-4f || MechMath.Abs(dz) > 1e-4f)
+                        {
+                            Vec3 aimed = Vec3.FromPlanar(forward * MechMath.Max(planarDist, 1e-3f), dz);
+                            if (aimed.SqrLength > 1e-6f) return aimed.Normalized;
+                        }
                     }
                 }
             }

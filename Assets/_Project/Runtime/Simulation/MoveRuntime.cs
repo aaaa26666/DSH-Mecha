@@ -29,6 +29,40 @@ namespace DSH.Simulation
         internal bool LandedBlock;
         internal bool SpawnedProjectile;
 
+        // 虹 Step 输入属于本招，不能跨招式或受击残留。按住时刷新首推，回中后计时。
+        private Vec2 _firstTap;
+        private int _neutralFrames;
+        internal Vec2 RainbowInput;
+        internal bool FollowRainbow;
+        internal Vec2 FollowStick;
+        public bool AllowsRainbow => Row.Type == MoveType.Melee && Row.CancelFrom >= 0 &&
+            _cancelTargets.Contains("step") && !LandedBlock &&
+            (InRush || Phase == MovePhase.Startup || Phase == MovePhase.Active || LandedHit || CancelWindowOpen);
+
+        internal void ReadRainbowInput(Vec2 stick, int window)
+        {
+            if (!AllowsRainbow) return;
+            if (stick.SqrLength == 0f)
+            {
+                if (_firstTap.SqrLength > 0f && ++_neutralFrames >= window) _firstTap = Vec2.Zero;
+                return;
+            }
+            if (_neutralFrames > 0 && stick.X == _firstTap.X && stick.Y == _firstTap.Y)
+                RainbowInput = stick;
+            _firstTap = stick;
+            _neutralFrames = 0;
+        }
+
+        // 只冻结已出手的这一招，新招重新取锁定目标。
+        public bool TrackingCut { get; private set; }
+        internal Vec3 CutFoot { get; private set; }
+        internal void CutTracking(Vec3 foot)
+        {
+            if (TrackingCut) return;
+            TrackingCut = true;
+            CutFoot = foot;
+        }
+
         /// <summary>本招式是否已命中对手（只读，供表现层招式运镜判定“命中才切镜头”）。</summary>
         public bool HasLandedHit => LandedHit;
 
@@ -44,6 +78,13 @@ namespace DSH.Simulation
         /// <summary>格斗突进已累计飞行距离（米）。</summary>
         public float RushTraveled { get; private set; }
 
+        /// <summary>
+        /// 横向起手方向符号：-1 = 向左绕枪，+1 = 向右绕枪，0 = 中立直线。
+        /// 横格后续连段派生（S1 → S2 → S3）自动继承起手段的 SideSign，供运镜与表现层镜像使用。
+        /// </summary>
+        public int SideSign { get; }
+        internal float RushStartFacing { get; }
+
         private readonly List<int> _contacts = new List<int>();
         internal bool AlreadyTouched(int index) => _contacts.Contains(index);
         internal void RecordContact(int index) => _contacts.Add(index);
@@ -57,6 +98,26 @@ namespace DSH.Simulation
             hash = SimHash.Mix(hash, SpawnedProjectile ? 1 : 0);
             hash = SimHash.Mix(hash, InRush ? 1 : 0);
             hash = SimHash.MixFloat(hash, RushTraveled);
+            hash = SimHash.Mix(hash, SideSign);
+            hash = SimHash.MixFloat(hash, _firstTap.X);
+            hash = SimHash.MixFloat(hash, _firstTap.Y);
+            hash = SimHash.Mix(hash, _neutralFrames);
+            hash = SimHash.MixFloat(hash, RainbowInput.X);
+            hash = SimHash.MixFloat(hash, RainbowInput.Y);
+            hash = SimHash.Mix(hash, FollowRainbow ? 1 : 0);
+            if (FollowRainbow)
+            {
+                hash = SimHash.MixFloat(hash, FollowStick.X);
+                hash = SimHash.MixFloat(hash, FollowStick.Y);
+            }
+            hash = SimHash.Mix(hash, TrackingCut ? 1 : 0);
+            if (TrackingCut)
+            {
+                hash = SimHash.MixFloat(hash, CutFoot.X);
+                hash = SimHash.MixFloat(hash, CutFoot.Y);
+                hash = SimHash.MixFloat(hash, CutFoot.Z);
+            }
+            if (InRush && SideSign != 0) hash = SimHash.MixFloat(hash, RushStartFacing);
             hash = SimHash.Mix(hash, _contacts.Count);
             foreach (int index in _contacts) hash = SimHash.Mix(hash, index);
             return hash;
@@ -67,12 +128,14 @@ namespace DSH.Simulation
         /// <summary>招式内帧号，0 起：0..startup-1 発生 / startup..startup+active-1 持続 / 之后 後摇。</summary>
         public int Frame { get; private set; }
 
-        public MoveRuntime(MoveRow row, bool startInRush = false)
+        public MoveRuntime(MoveRow row, bool startInRush = false, int sideSign = 0, float rushStartFacing = 0f)
         {
             Row = row;
             Frame = 0;
             InRush = startInRush;
+            RushStartFacing = rushStartFacing;
             RushTraveled = 0f;
+            SideSign = sideSign < 0 ? -1 : (sideSign > 0 ? 1 : 0);
             _cancelTargets = ParseCancelTargets(row.CancelTo);
         }
 

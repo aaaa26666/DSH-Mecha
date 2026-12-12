@@ -1,5 +1,8 @@
-id,name_zh,type,startup,active,recovery,cancel_from,cancel_to,hitbox_from,hitbox_to,hitbox_reach,hitbox_radius,hitbox_height,damage,hitstop,stun,down,knockback,ammo,cooldown,reload,boost_cost,boost_burst,lock_turn,air_stop,proj_speed,proj_homing,rush_speed,rush_range,rush_stop,whiff_lock,notes
-hibiki_main,音击波,ranged,11,4,27,16,bd;step;melee;special,11,14,12.0,0.9,1.4,60,4,26,0,2.0,3,0,90,0,0,1,1,36.0,60.0,0,0,0,0,"单手正拳音击波（足止主射42F全程滞空，3发常时回弹，36m/s飞行弹丸+60°/s诱导，大硬直低击退）"
-hibiki_n1,音击直拳,melee,12,4,28,18,bd;step;hibiki_n2,12,15,2.8,0.85,1.2,55,6,34,0,1.5,-1,0,0,0,0,1,0,0,0,27.0,9.0,2.6,1,"N格1段：锁定高速突进后左直拳起手（EXVS格斗机12F发生，空挥不可取消）"
-hibiki_n2,回旋踢,melee,14,5,31,23,bd;step;hibiki_n3,14,18,2.9,0.90,1.2,65,7,38,0,1.8,-1,0,0,0,0,1,0,0,0,0,0,0,1,"N格2段：转身一周360°中段回旋踢（50F完整展开，空挥不可取消）"
-hibiki_n3,冈格尼尔重拳,melee,18,5,35,27,bd;step,18,22,3.2,1.00,1.2,90,10,0,45,12.0,-1,0,0,0,0,1,0,0,0,0,0,0,1,"N格3段：喷射蓄力全力正拳轰飞（18F蓄力+10F强顿帧+强制倒地，空挥不可取消）"
+id,name_zh,type,startup,active,recovery,cancel_from,cancel_to,hitbox_from,hitbox_to,hitbox_reach,hitbox_radius,hitbox_height,damage,hitstop,stun,down,knockback,ammo,cooldown,reload,boost_cost,boost_burst,lock_turn,air_stop,proj_speed,proj_homing,rush_speed,rush_range,rush_stop,whiff_lock,rush_curve_deg,notes
+hibiki_main,音击波,ranged,11,4,27,16,bd;step;melee;special,11,14,12.0,0.9,1.4,60,4,26,0,2.0,3,0,90,0,0,1,1,36.0,60.0,0,0,0,0,0,"单手正拳音击波（足止主射42F全程滞空，3发常时回弹，36m/s飞行弹丸+60°/s诱导，大硬直低击退）"
+hibiki_n1,音击直拳,melee,12,4,28,18,bd;step;hibiki_n2,12,15,2.8,0.85,1.2,55,6,34,0,1.5,-1,0,0,0,0,1,0,0,0,27.0,9.0,2.6,1,0,"N格1段：锁定高速突进后左直拳起手（EXVS格斗机12F发生，空挥不可取消）"
+hibiki_n2,回旋踢,melee,14,5,31,23,bd;step;hibiki_n3,14,18,2.9,0.90,1.2,65,7,38,0,1.8,-1,0,0,0,0,1,0,0,0,0,0,0,1,0,"N格2段：转身一周360°中段回旋踢（50F完整展开，空挥不可取消）"
+hibiki_n3,冈格尼尔重拳,melee,18,5,35,27,bd;step,18,22,3.2,1.00,1.2,90,10,0,45,12.0,-1,0,0,0,0,1,0,0,0,0,0,0,1,0,"N格3段：喷射蓄力全力正拳轰飞（18F蓄力+10F强顿帧+强制倒地，空挥不可取消）"
+hibiki_s1,旋身低扫,melee,10,4,26,16,bd;step;hibiki_s2,10,13,2.7,1.00,1.1,50,5,32,0,1.4,-1,0,0,0,0,1,0,0,0,25.5,8.2,2.5,1,42.0,"横格1段：42°弧线绕枪侧切突进后贴身旋身低扫（10F快速发生+宽横向判定，空挥不可取消）"
+hibiki_s2,腾空二连踢,melee,12,5,29,20,bd;step;hibiki_s3,12,16,2.8,0.95,1.3,60,6,36,0,1.6,-1,0,0,0,0,1,0,0,0,0,0,0,1,0,"横格2段：借势跃起腾空连续双踢压制（46F灵动衔接，空挥不可取消）"
+hibiki_s3,旋风脚,melee,15,5,32,24,bd;step,15,19,3.1,1.05,1.2,75,8,0,42,10.5,-1,0,0,0,0,1,0,0,0,0,0,0,1,0,"横格3段：高速旋身重踢横扫击飞（8F顿帧+强制倒地吹飞，空挥不可取消）"

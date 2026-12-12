@@ -55,6 +55,10 @@ namespace DSH.Simulation
 
         public float Gravity = 45f;
 
+        /// <summary>自由升降时的水平巡航速度（m/s）和方向输入加速度（m/s²）。</summary>
+        public float AirSteerSpeed = 6f;
+        public float AirSteerAcceleration = 36f;
+
         /// <summary>
         /// 空中水平惯性衰减（m/s²）：BD 取消成跳时把 BD 的横向速度带进 `Jump` / `Fall`，
         /// 之后每帧按这个减速度衰减到 0。
@@ -135,6 +139,9 @@ namespace DSH.Simulation
         // ===== 各状态持续帧数 =====
         /// <summary>Step 位移帧数。[待填]</summary>
         public int StepFrames = 16;
+
+        /// <summary>虹 Step 后可重新起格的最短位移帧数。普通 Step 仍查 CancelRules。</summary>
+        public int RainbowMeleeOpenFrame = 3;
 
         /// <summary>Step 无敌帧（本家 Step 有无敌）。[待填]</summary>
         public int StepInvulnerableFrames = 10;
@@ -318,6 +325,12 @@ namespace DSH.Simulation
 
         /// <summary>近战命中时敌我水平拉齐基准距离（米，> 0 生效，贴合拳脚接触距离避免穿模或悬空挥空）。</summary>
         public float MeleeAlignDistance = 1.45f;
+
+        /// <summary>弧线突进的收正距离（相对刹停圈，米）。</summary>
+        public float MeleeCurveBlendDistance = 1.4f;
+
+        /// <summary>突进进度到实时追踪权重的倍率，达到 1 后完全使用当前目标方位。</summary>
+        public float MeleeCurveTrackingRate = 1.65f;
 
         /// <summary>格斗撞盾（被 Guard 防御）后攻方被向后弹开的初速（m/s）。</summary>
         public float MeleeGuardRecoilSpeed = 6.0f;

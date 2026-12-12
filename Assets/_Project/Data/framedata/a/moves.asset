@@ -38,6 +38,13 @@ MonoBehaviour:
     LockTurn: 1
     Reload: 0
     AirStop: 0
+    ProjSpeed: 0
+    ProjHoming: 0
+    RushSpeed: 0
+    RushRange: 0
+    RushStop: 0
+    WhiffLock: 0
+    RushCurveDeg: 0
   - Id: bs
     NameZh: "\u5149\u675F\u519B\u5200"
     Type: 1
@@ -63,3 +70,10 @@ MonoBehaviour:
     LockTurn: 1
     Reload: 0
     AirStop: 0
+    ProjSpeed: 0
+    ProjHoming: 0
+    RushSpeed: 0
+    RushRange: 0
+    RushStop: 0
+    WhiffLock: 0
+    RushCurveDeg: 0

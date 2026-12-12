@@ -48,6 +48,7 @@ namespace DSH.Simulation
         public float RushRange;
         public float RushStop;
         public bool WhiffLock;
+        public float RushCurveDeg;
 
         public MoveRow(string id, string nameZh, MoveType type, int startup, int active, int recovery,
                        int cancelFrom, string cancelTo, int hitboxFrom, int hitboxTo,
@@ -55,7 +56,8 @@ namespace DSH.Simulation
                        int damage, int hitstop, int stun, int down, float knockback,
                        int ammo, int cooldown, float boostCost, float boostBurst, bool lockTurn,
                        int reload = 0, bool airStop = false, float projSpeed = 0f, float projHoming = 0f,
-                       float rushSpeed = 0f, float rushRange = 0f, float rushStop = 0f, bool whiffLock = false)
+                       float rushSpeed = 0f, float rushRange = 0f, float rushStop = 0f, bool whiffLock = false,
+                       float rushCurveDeg = 0f)
         {
             Id = id; NameZh = nameZh; Type = type;
             Startup = startup; Active = active; Recovery = recovery;
@@ -68,6 +70,7 @@ namespace DSH.Simulation
             Reload = reload; AirStop = airStop;
             ProjSpeed = projSpeed; ProjHoming = projHoming;
             RushSpeed = rushSpeed; RushRange = rushRange; RushStop = rushStop; WhiffLock = whiffLock;
+            RushCurveDeg = rushCurveDeg;
         }
 
         /// <summary>是否为独立飞行弹丸（proj_speed &gt; 0）；否则沿用身前即时扫掠判定。</summary>
@@ -75,6 +78,9 @@ namespace DSH.Simulation
 
         /// <summary>是否配置了格斗起手锁定高速突进。</summary>
         public bool HasMeleeRush => RushSpeed > SimConfig.Epsilon && RushRange > SimConfig.Epsilon;
+
+        /// <summary>是否配置了横向绕枪弧线突进（rush_curve_deg &gt; 0，供横格方向路由与弧线速度解算）。</summary>
+        public bool HasRushCurve => RushCurveDeg > SimConfig.Epsilon;
 
         /// <summary>三段总长（发生+持续+收招）。</summary>
         public int TotalFrames => Startup + Active + Recovery;
@@ -307,6 +313,10 @@ namespace DSH.Simulation
                 if (rushStop < 0f)
                     result.Errors.Add(new CsvError(lineNo, "rush_stop", "不能为负"));
 
+                float rushCurveDeg = Float("rush_curve_deg", 0f);
+                if (float.IsNaN(rushCurveDeg) || rushCurveDeg < 0f || rushCurveDeg > 85f)
+                    result.Errors.Add(new CsvError(lineNo, "rush_curve_deg", "超出范围 0..85，实际 " + rushCurveDeg));
+
                 if (result.Errors.Count > 0 && result.Errors[result.Errors.Count - 1].Line == lineNo)
                     continue; // 本行已有硬错误，不再构造行数据
 
@@ -329,7 +339,8 @@ namespace DSH.Simulation
                     rushSpeed,
                     rushRange,
                     rushStop,
-                    ParseBool(Get("whiff_lock"))));
+                    ParseBool(Get("whiff_lock")),
+                    rushCurveDeg));
             }
 
             return result;
