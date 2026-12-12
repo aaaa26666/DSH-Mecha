@@ -108,8 +108,8 @@
 
 **下一步三行**（`P9` / §5.6 收工纪律）
 
-1. **当前进度**　通用空中自由下落动作（`anim_common_fall.fbx`）、立花响格斗三连与跳跃表现、全身胶囊 `Hurtbox` × 统一 `Hitbox` 判定（含 `F4` 运行时可视化）、空中主格 3D 指向与近战命中敌我拉齐已落地（fast 层 `324/324` 通过；Unity EditMode 层待关编辑器补跑）。
-2. **下一步顺序**　① 关编辑器补跑 `.\run-tests.ps1 -Layer unity`，验 `CommonFallClipUsesSelfAuthoredFbxAndLoopsCleanly` 与 `HibikiIdleSolesStayOnTheGround`；② 在 Stage2 开 `F4` 实测空中主格对地命中、拉齐间距（`MeleeAlignDistance = 1.45m`）与下落/着地衔接手感；③ 进入 `G3-1/2/3` 队池 Cost 与复活结算。
+1. **当前进度**　横格三连（`s1→s2→s3`，`185` 伤害）与弧线绕枪突进已落地，推左/右出横格、不推出 N 格；虹 Step 取消、空中自由升降（`AirSteerSpeed = 6m/s`）、侧向运镜镜像均已接入（fast 层 `357/357` 通过；Unity EditMode 层待关编辑器补跑）。
+2. **下一步顺序**　① 关编辑器补跑 `.\run-tests.ps1 -Layer unity`，验 `HibikiIdleSolesStayOnTheGround` 与横格动画槽位；② 在 Stage2 实测横格手感：`s1` 42° 弧线是否能绕开正面音击波、`s3` 强顿帧与倒地时机、虹 Step 取消时机（`RainbowMeleeOpenFrame = 3`）是否符合本家预期；③ 进入 `G3-1/2/3` 队池 Cost 与复活结算。
 3. **验证入口**　日常改动跑 `.\run-tests.ps1`；关闭 Unity 编辑器后补跑 `.\run-tests.ps1 -Layer unity` 刷新 [docs/GATE-EVIDENCE.md](docs/GATE-EVIDENCE.md)；Play 中按 `F4` 实时检视 Hitbox/Hurtbox 胶囊。
 
 ---

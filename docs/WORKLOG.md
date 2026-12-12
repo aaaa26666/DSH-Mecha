@@ -8,6 +8,80 @@
 
 ---
 
+## 2026-12-12 · 横格三连弧线绕枪、虹 Step 取消与空中自由升降
+
+### 结论
+
+把立花响的横向格斗（横格）与空中机动补齐，并给格斗加了一条不消耗无敌帧的取消路径。
+
+1. **方向路由**：推左/右出横格（`hibiki_s1`），不推方向出 N 格（`hibiki_n1`）。解析不到对应变体时回退第一条 Melee ——
+   灰盒单格斗机体不会被这条路由打破。
+2. **弧线绕枪突进**：`rush_curve_deg > 0` 的招式在突进前中段保持新月侧切（`s1` 为 42°），
+   临近刹停圈（`rush_stop + MeleeCurveBlendDistance`）平滑回正切入对手怀里。
+   实测这条弧能绕开正面音击波弹道而直线 `N1` 会被打中 —— 这是横格存在的意义。
+3. **虹 Step**：招式起手/突进/命中/取消窗口内双击同向即可取消成 Step，**不带无敌帧**（`Invulnerable = !rainbow`），
+   可缓冲一次派生且受 `RainbowMeleeOpenFrame = 3` 限制。输入归属当前招式，不跨招残留 —— 否则下一招会莫名其妙自己闪出去。
+4. **空中自由升降**：Jump/Fall 内摇杆按 `AirSteerSpeed` 巡航、`AirSteerAcceleration` 转向；
+   BD 继承的超速先自然衰减，**摇杆不能把冲量续满**（否则一次 BD 等于无限滑翔）；松开方向仍走原来的 `DampAirInertia`。
+5. **侧向运镜**：`MoveCameraSolver` 新增 `RollDeg` 与 `SideKickPlan`，横格按 `SideSign` 镜像偏角；
+   顿帧里 `Move.Frame` 停止推进，冲击镜头改用**剩余顿帧**作为时间轴，否则命中瞬间镜头是死的。
+
+### 实测
+
+- 静态门禁：`[gates] PASS (C1/C2/C3/privacy, 30 simulation files scanned)`
+- fast 层：**357 / 357 通过**（本轮由 324 增至 357，新增 33 条）
+- Unity 层：**未跑**（编辑器占用），横格动画槽位与 `HibikiIdleSolesStayOnTheGround` 待补
+- 关键断言（`HibikiSideMeleeTests` 共 20 组）：
+  - `HibikiSideMeleeMovesCsvMatchesAgreedSpec`：三段 10/4/26、12/5/29、15/5/32，合计 185 伤害
+  - `DirectionalInputRoutesLeftAndRightToSideMeleeAndNeutralToN1`：推左/右进 `s1`，不推进 `n1`
+  - `NoCurvedOpenerFallsBackToStandardMelee`：未配置横格的角色回退第一条 Melee
+  - `LeftAndRightCurvedRushProduceSymmetricLateralArcAndHitTarget`：左右弧线镜像且都能命中
+  - `CurvedSideMeleeRushEvadesHeadOnSonicWaveWhileStraightN1GetsHit`：弧线绕弹、直线被打
+  - `FullSideMeleeComboChainsS1S2S3For185DamageAndInheritsSideSign`：连段继承 `SideSign`
+  - `WhiffedSideMeleeLocksOutCancelsAndHitSupportsBoostAndStepCancel`：空挥锁定、命中可 BD/Step 取消
+  - `AirborneSideMeleeDivesIn3DArcAndHitsGroundedTarget`：空中横格 3D 俯冲可命中地面目标
+  - `SideMeleeCameraMirrorsYawBySideSignAndComboHashIsDeterministic`：运镜镜像 + 连段哈希确定性
+  - `RainbowCutsIncomingRushOnceAndDoesNotTurnIntoInvulnerability`：虹 Step 只切一次诱导且**不是无敌**
+  - `RainbowCannotBeTriggeredByHoldAloneOrWithEmptyTank`：长按不算双击，空槽不能虹
+  - `ExpiredTapCannotCancelAndWhiffRecoveryRemainsLocked`：过期输入失效、空挥收招不解锁
+- 空中升降（`FighterSimTests` 新增 4 条）：
+  - `JumpSteersImmediatelyAndDiagonalsRespectCruiseSpeed`：起跳立即受控，斜向不超巡航速度
+  - `FallCanReverseWithoutChangingAltitudeOrLandingFrame`：下落中可反向且不改高度与落地帧
+  - `AirSteeringBendsInheritedDashWithoutSustainingDashSpeed`：BD 继承速度会被掰弯但不会被续满
+
+### 改动清单
+
+| 文件 | 改动 |
+| --- | --- |
+| `Simulation/MovesCsv.cs` | 新增 `rush_curve_deg`（0..85，越界按列名报错）与 `HasRushCurve` |
+| `Simulation/MoveSet.cs` | 新增 `TryGetFirstMelee(preferCurved)`：按弧线/直线偏好取起手，缺失时回退 |
+| `Simulation/MoveRuntime.cs` | 新增 `SideSign` / `RushStartFacing` / 虹输入缓冲（`ReadRainbowInput`）/ `CutTracking`；哈希补入上述状态 |
+| `Simulation/FighterSim.cs` | 方向路由、弧线突进解算、虹 Step（`_rainbow`、`_queuedMelee`）、`UpdateAirSteering` |
+| `Simulation/SimConfig.cs` | 新增 `AirSteerSpeed` / `AirSteerAcceleration` / `RainbowMeleeOpenFrame` / `MeleeCurveBlendDistance` / `MeleeCurveTrackingRate` |
+| `Simulation/MoveCameraSolver.cs` | 新增 `RollDeg`、`SideKickPlan`、横格三套预设、按 `SideSign` 镜像偏角 |
+| `Simulation/SimWorld.cs` | 追踪切断点与突进路径对接 |
+| `Data/framedata/hibiki/*` | 新增 `hibiki_s1/s2/s3` 三段横格帧数据与 `rush_curve_deg` 列 |
+| `Presentation/FighterView.cs` | 空中转身、横格镜像姿态与刀光、虹 Step 视觉分支 |
+| `Presentation/LockOnCamera.cs` | 横格换侧滤波 0.028s、取消时带走旧机位、S3 终结震屏、终机位二次碰撞检查 |
+| `Presentation/FighterAnimatorBridge.cs` | 横格动画槽位解析 |
+| `Editor/Gm1AnimationPipelineTool.cs` | 菜单「DSH/美术/10. 导入并接入 Hibiki 横格动画与帧数据」，前置拦截 Play 模式 |
+| `Art/Animations/Hibiki/anim_hibiki_side_melee.fbx` | 新增横格三段动作（LFS，2.5MB） |
+| `Tools/blender/*.py` | 新增横格与跳跃生成脚本，调整自由下落脚本参数 |
+| `Tests/EditMode/HibikiSideMeleeTests.cs` | 新增 20 组（方向路由、弧线、绕弹、连段、空挥、虹、运镜、哈希） |
+
+### 刻意未做
+
+- **虹 Step 只做了"取消"没做"派生"**：本家里虹 Step 后能直出特定武装，现在统一走普通起手。
+  等确认手感再决定要不要加专用表，否则等于凭空多一套规则。
+- **弧线只在横格上生效**：N 格保持直线，没给 N 格加绕枪分支 —— 那是横格的区分度，混了就没意义。
+- **空中转向没有"极限转弯半径"**：现在超速时只按 `AirSteerAcceleration / speed` 限转，
+  没做速度越高转向越钝的显式建模；实测若仍像"空中陀螺"再加。
+- **虹 Step 的运镜退出时间**（0.055s）是拍的，没做逐帧对照；等上机看。
+- **Unity 层测试没跑**（编辑器占用），横格动画是否真的进控制器尚未实机验证。
+- **未提交 `docs/captures/anim-poses/` 与 `.codely-cli/`**：前者可随时重生成，后者含本地索引库，均按 `.gitignore` 排除。
+
+---
+
 ## 2026-12-10 · 通用空中自由下落动作、全身 Hurtbox/Hitbox 统一判定与近战拉齐
 
 ### 结论
